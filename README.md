@@ -1,1 +1,1 @@
-A collection of games
+A collection of games 
