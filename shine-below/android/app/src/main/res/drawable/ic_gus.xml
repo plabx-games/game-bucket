@@ -1,0 +1,15 @@
+<!-- Gus: bald head, boxed beard, scalp shine. 108x108 adaptive-icon canvas. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFE9A0" android:fillAlpha="0.25" android:pathData="M24,46a30,30 0 1,0 60,0a30,30 0 1,0 -60,0z" />
+    <path android:fillColor="#D99C74" android:pathData="M30,58a4.5,6 0 1,0 9,0a4.5,6 0 1,0 -9,0z" />
+    <path android:fillColor="#D99C74" android:pathData="M69,58a4.5,6 0 1,0 9,0a4.5,6 0 1,0 -9,0z" />
+    <path android:fillColor="#E8B48A" android:pathData="M34,56a20,23 0 1,0 40,0a20,23 0 1,0 -40,0z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.85" android:pathData="M42,42a5.5,2.4 -30 1,0 11,0a5.5,2.4 -30 1,0 -11,0z" />
+    <path android:fillColor="#5A3A22" android:pathData="M35,59 Q35,80 54,81 Q73,80 73,59 L68,64 Q54,68 40,64 Z" />
+    <path android:fillColor="#6A4528" android:pathData="M46,66a8,2.4 0 1,0 16,0a8,2.4 0 1,0 -16,0z" />
+    <path android:strokeColor="#4A2E1A" android:strokeWidth="2.6" android:strokeLineCap="round" android:pathData="M42,52 L50,54 M66,52 L58,54" />
+    <path android:fillColor="#1D140E" android:pathData="M45,58a2,2 0 1,0 4,0a2,2 0 1,0 -4,0z M59,58a2,2 0 1,0 4,0a2,2 0 1,0 -4,0z" />
+    <path android:fillColor="#D18E64" android:pathData="M51.5,62a2.5,3 0 1,0 5,0a2.5,3 0 1,0 -5,0z" />
+</vector>

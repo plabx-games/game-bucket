@@ -1,0 +1,10 @@
+<!-- Whole pizza: crust, sauce, cheese, pepperoni. 108x108 adaptive-icon canvas. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#D9A441" android:pathData="M30,54a24,24 0 1,0 48,0a24,24 0 1,0 -48,0z" />
+    <path android:fillColor="#E2492B" android:pathData="M34.5,54a19.5,19.5 0 1,0 39,0a19.5,19.5 0 1,0 -39,0z" />
+    <path android:fillColor="#FFE08A" android:pathData="M38,54a16,16 0 1,0 32,0a16,16 0 1,0 -32,0z" />
+    <path android:fillColor="#B3261E" android:pathData="M45,46a3.8,3.8 0 1,0 7.6,0a3.8,3.8 0 1,0 -7.6,0z M57,50a3.8,3.8 0 1,0 7.6,0a3.8,3.8 0 1,0 -7.6,0z M44,59a3.8,3.8 0 1,0 7.6,0a3.8,3.8 0 1,0 -7.6,0z M55,62a3.8,3.8 0 1,0 7.6,0a3.8,3.8 0 1,0 -7.6,0z" />
+    <path android:strokeColor="#8A5A1A" android:strokeAlpha="0.5" android:strokeWidth="1" android:pathData="M54,36 L54,72 M38.4,45 L69.6,63 M38.4,63 L69.6,45" />
+</vector>

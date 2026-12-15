@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Pizza Toss</title>
+<style>
+  html,body{margin:0;height:100%;background:#1b1b1b;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;
+    font-family:system-ui,-apple-system,Roboto,sans-serif;color:#fff8ec}
+  #c{position:fixed;inset:0;width:100vw;height:100vh;display:block}
+  .screen{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;
+    background:radial-gradient(ellipse at center,#3a1608ee,#120602f5);padding:18px;box-sizing:border-box}
+  .hidden{display:none!important}
+  h1{font-size:clamp(40px,13vw,84px);margin:.05em 0;color:#ffcf3f;letter-spacing:.03em;
+    text-shadow:0 4px 0 #b3401a,0 0 24px #ff8a2a88;font-weight:900;line-height:1}
+  h2{font-size:clamp(30px,9vw,54px);margin:.1em 0;color:#ffcf3f;text-shadow:0 3px 0 #b3401a;font-weight:900}
+  p{margin:.35em auto;max-width:520px;line-height:1.45;font-size:clamp(14px,4vw,19px);opacity:.95}
+  .big{font-size:clamp(56px,18vw,110px);font-weight:900;color:#fff;line-height:1;text-shadow:0 4px 0 #b3401a}
+  button{font:inherit;font-weight:800;font-size:clamp(17px,5vw,23px);color:#3a1404;background:linear-gradient(#ffe07a,#ffb21f);
+    border:0;border-radius:14px;padding:.6em 1.6em;margin:.4em;box-shadow:0 5px 0 #a8501a;cursor:pointer}
+  button:active{transform:translateY(3px);box-shadow:0 2px 0 #a8501a}
+  .how{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;text-align:left;max-width:420px;margin:.6em auto;font-size:clamp(13px,3.8vw,17px)}
+  .how b{color:#ffcf3f}
+  #title canvas{width:min(44vw,200px);height:auto}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="title" class="screen">
+  <canvas id="hero" width="240" height="200"></canvas>
+  <h1>PIZZA<br>TOSS</h1>
+  <p>60 seconds. One car. A whole street of hungry houses.<br>Toss pizzas onto the glowing doormats, and <b>don't crash!</b></p>
+  <div class="how">
+    <b>Steer</b><span>Drag your thumb left and right anywhere on the left side</span>
+    <b>Toss</b><span>Tap <b>◀ TOSS</b> or <b>TOSS ▶</b> to throw out of that window</span>
+    <b>Score</b><span>+1 for every pizza that lands on a house with a 🍕 order sign</span>
+    <b>Keys</b><span>← → steer · A / D toss left / right · M music on/off</span>
+  </div>
+  <button id="go">Start delivering</button>
+  <p id="best-line" style="opacity:.75"></p>
+</div>
+
+<div id="result" class="screen hidden">
+  <h2 id="r-title">Time's up!</h2>
+  <p id="r-sub"></p>
+  <div class="big" id="r-score">0</div>
+  <p>pizzas delivered</p>
+  <p id="r-detail" style="opacity:.8"></p>
+  <div><button id="again">Drive again</button><button id="home">Title</button></div>
+</div>
+
+<script>
+"use strict";
+// ---------------- layout (logical units: the street is 400 wide) ----------------
+const LW = 400;
+const ROAD_L = 112, ROAD_R = 288, LANE_MID = 200;
+const CAR_W = 34, CAR_H = 60;
+const GAME_TIME = 60;
+
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+let VW, VH, LH, S, DPR, CAR_Y;
+function resize() {
+  VW = innerWidth; VH = innerHeight; DPR = Math.min(2, devicePixelRatio || 1);
+  cv.width = VW * DPR; cv.height = VH * DPR;
+  S = VW / LW; LH = VH / S;
+  CAR_Y = LH * .7;
+}
+addEventListener("resize", resize); resize();
+const rnd = (a, b) => a + Math.random() * (b - a);
+const pick = a => a[Math.random() * a.length | 0];
+
+// ---------------- sound ----------------
+let ac = null;
+function audio() { if (!ac) { try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (_) {} } if (ac && ac.state === "suspended") ac.resume(); }
+function tone(f, d, type = "square", v = .05, f2 = 0, delay = 0) {
+  if (!ac) return;
+  const o = ac.createOscillator(), g = ac.createGain(), t0 = ac.currentTime + delay;
+  o.type = type; o.frequency.setValueAtTime(f, t0); if (f2) o.frequency.exponentialRampToValueAtTime(f2, t0 + d);
+  g.gain.setValueAtTime(v, t0); g.gain.exponentialRampToValueAtTime(.0001, t0 + d);
+  o.connect(g).connect(ac.destination); o.start(t0); o.stop(t0 + d + .02);
+}
+const SFX = {
+  toss: () => tone(500, .12, "triangle", .05, 900),
+  thud: () => tone(140, .08, "sine", .08, 80),
+  deliver: () => { tone(660, .09, "square", .05); tone(990, .14, "square", .05, 0, .08); },
+  crash: () => { tone(220, .6, "sawtooth", .1, 40); tone(90, .7, "square", .08, 30, .05); },
+  tick: () => tone(1200, .05, "square", .03),
+  end: () => [784, 659, 523, 784].forEach((f, i) => tone(f, .18, "triangle", .07, 0, i * .13)),
+};
+
+// ---------------- music: an original goofy oom-pah tune (synthesized live) ----------------
+const MIDI = m => 440 * Math.pow(2, (m - 69) / 12);
+// one chord per bar: C C F C G G7 C G
+const CHORDS = [[48, 52, 55], [48, 52, 55], [53, 57, 60], [48, 52, 55], [43, 47, 50], [43, 47, 53], [48, 52, 55], [43, 47, 50]];
+// melody as [midi note, length in eighths]; 0 = rest. 8 eighths per bar.
+const MELODY = [
+  [[72, 1], [76, 1], [79, 1], [76, 1], [77, 1], [76, 1], [74, 2]],
+  [[72, 1], [72, 1], [79, 1], [79, 1], [81, 1], [79, 1], [76, 2]],
+  [[77, 1], [81, 1], [84, 1], [81, 1], [79, 1], [77, 1], [76, 1], [74, 1]],
+  [[76, 2], [72, 1], [0, 1], [67, 1], [69, 1], [71, 2]],
+  [[74, 1], [79, 1], [83, 1], [79, 1], [81, 1], [79, 1], [77, 2]],
+  [[77, 1], [76, 1], [74, 1], [71, 1], [74, 1], [77, 1], [83, 1], [81, 1]],
+  [[79, 1], [76, 1], [72, 1], [76, 1], [79, 2], [84, 2]],
+  [[83, 1], [0, 1], [79, 1], [0, 1], [74, 1], [0, 1], [67, 2]],
+];
+const MEL = new Array(64).fill(null);
+(() => { let i = 0; for (const bar of MELODY) for (const [m, len] of bar) { if (m) MEL[i] = [m, len]; i += len; } })();
+
+const music = {
+  on: localStorage.getItem("pizzaTossMusic") !== "off",
+  playing: false, step: 0, next: 0, bus: null,
+  ensureBus() {
+    if (!this.bus && ac) { this.bus = ac.createGain(); this.bus.gain.value = this.on ? .32 : 0; this.bus.connect(ac.destination); }
+  },
+  start() { audio(); if (!ac) return; this.ensureBus(); this.playing = true; this.step = 0; this.next = ac.currentTime + .12; },
+  stop() { this.playing = false; },
+  toggle() {
+    this.on = !this.on; localStorage.setItem("pizzaTossMusic", this.on ? "on" : "off");
+    if (this.bus) this.bus.gain.setTargetAtTime(this.on ? .32 : 0, ac.currentTime, .05);
+  },
+  // gets faster as the shift goes on, with an extra kick in the last 10 seconds
+  tempo() { return 150 + (GAME_TIME - timeLeft) * .9 + (timeLeft < 10 ? 25 : 0); },
+  tick() {
+    if (!this.playing || !ac) return;
+    while (this.next < ac.currentTime + .2) {
+      this.play(this.step, this.next);
+      this.next += 30 / this.tempo();
+      this.step = (this.step + 1) % 64;
+    }
+  },
+  play(i, t0) {
+    const e = 30 / this.tempo(), pos = i & 7, ch = CHORDS[i >> 3];
+    if (pos === 0) this.tuba(ch[0] - 12, t0, e * 1.7);
+    if (pos === 4) this.tuba(ch[2] - 12, t0, e * 1.7);
+    if (pos === 2 || pos === 6) this.pah(ch, t0, e * .8);
+    if (pos & 1) this.block(t0);
+    if (MEL[i]) this.kazoo(MEL[i][0], t0, MEL[i][1] * e * .92);
+    if (i === 31 || i === 63) this.boing(t0 + e * .5, e * 1.4);
+  },
+  voice(type, f, t0, d, v, filt, vib, dest) {
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = type; o.frequency.setValueAtTime(f, t0);
+    let node = o;
+    if (filt) { const bq = ac.createBiquadFilter(); bq.type = filt[0]; bq.frequency.value = filt[1]; bq.Q.value = filt[2] || 1; o.connect(bq); node = bq; }
+    if (vib) {
+      const l = ac.createOscillator(), lg = ac.createGain();
+      l.frequency.value = vib[0]; lg.gain.value = f * vib[1]; l.connect(lg).connect(o.frequency); l.start(t0); l.stop(t0 + d + .05);
+    }
+    g.gain.setValueAtTime(.0001, t0); g.gain.exponentialRampToValueAtTime(v, t0 + .012);
+    g.gain.setValueAtTime(v, t0 + d * .6); g.gain.exponentialRampToValueAtTime(.0001, t0 + d);
+    node.connect(g).connect(dest || this.bus); o.start(t0); o.stop(t0 + d + .05);
+    return o;
+  },
+  tuba(m, t0, d) { this.voice("square", MIDI(m), t0, d, .22, ["lowpass", 380, 1]); },
+  pah(ch, t0, d) { for (const m of ch) this.voice("triangle", MIDI(m + 12), t0, d, .05); },
+  kazoo(m, t0, d) { this.voice("sawtooth", MIDI(m), t0, d, .1, ["bandpass", 1300, 2.5], [5.5, .014]); },
+  block(t0) { this.voice("sine", 1750, t0, .035, .045); },
+  boing(t0, d) {
+    const o = this.voice("sine", 380, t0, d, .1, null, [9, .04]);
+    o.frequency.exponentialRampToValueAtTime(1400, t0 + d * .7);
+  },
+  // the sad trombone for crashes (plays even when music is muted, like other sound effects)
+  sad() {
+    audio(); if (!ac) return;
+    const t0 = ac.currentTime + .05;
+    [[58, .32], [57, .32], [56, .32], [55, 1.1]].reduce((t, [m, d], k) => {
+      this.voice("sawtooth", MIDI(m), t, d, .12, ["lowpass", 900, 1.2], k === 3 ? [5, .025] : [4, .006], ac.destination);
+      return t + d;
+    }, t0);
+  },
+};
+
+// ---------------- state ----------------
+let state = "title", car, houses, obstacles, pizzas, popups, particles;
+let timeLeft, delivered, tossed, speed, dist, nextHouseD, nextObsD, crashT, lastTick, tossCd;
+let best = +localStorage.getItem("pizzaTossBest") || 0;
+const keys = {};
+const HOUSE_COLORS = ["#e8c39e", "#a7c7e7", "#f4a6a6", "#c3e6a7", "#f2df8e", "#d3b8ea", "#f7c6a3"];
+const ROOF_COLORS = ["#8a3b2a", "#4a5568", "#6b4423", "#2f4858", "#7a2e4a"];
+const CAR_COLORS = ["#3a7bd5", "#f2f2f2", "#2fae6b", "#7d5ba6", "#333a44", "#e0b400"];
+
+function reset() {
+  car = { x: (LANE_MID + ROAD_R) / 2, tx: (LANE_MID + ROAD_R) / 2, d: 0, tilt: 0 };
+  houses = []; obstacles = []; pizzas = []; popups = []; particles = [];
+  timeLeft = GAME_TIME; delivered = 0; tossed = 0; speed = 230; dist = 0;
+  nextHouseD = 120; nextObsD = 420; crashT = 0; lastTick = 11; tossCd = 0;
+  spawnAhead();
+}
+function startGame() { audio(); reset(); state = "play"; show(null); music.start(); }
+function show(id) { for (const s of ["title", "result"]) document.getElementById(s).classList.toggle("hidden", s !== id); }
+function toTitle() {
+  music.stop(); state = "title"; show("title");
+  document.getElementById("best-line").textContent = best ? `Best: ${best} pizzas delivered` : "";
+}
+function finish(reason) {
+  state = "result"; music.stop();
+  if (delivered > best) { best = delivered; localStorage.setItem("pizzaTossBest", best); }
+  document.getElementById("r-title").textContent = reason === "crash" ? "CRASH!" : "Time's up!";
+  document.getElementById("r-sub").textContent = reason === "crash"
+    ? `You wrecked the car with ${Math.ceil(timeLeft)} seconds left. The pizzas are… mostly fine.`
+    : "Shift over! Here's how you did:";
+  document.getElementById("r-score").textContent = delivered;
+  const acc = tossed ? Math.round(delivered / tossed * 100) : 0;
+  document.getElementById("r-detail").textContent = `Tossed ${tossed} · Accuracy ${acc}% · Best ${best}`;
+  show("result");
+}
+
+// ---------------- world spawning ----------------
+function spawnAhead() {
+  const horizon = car.d + LH + 200;
+  while (nextHouseD < horizon) {
+    const side = Math.random() < .5 ? -1 : 1;
+    houses.push({ side, d: nextHouseD, color: pick(HOUSE_COLORS), roof: pick(ROOF_COLORS), order: Math.random() < .62, delivered: false, flash: 0 });
+    if (Math.random() < .55) {   // a second house on the opposite side, offset a bit
+      houses.push({ side: -side, d: nextHouseD + rnd(-30, 30), color: pick(HOUSE_COLORS), roof: pick(ROOF_COLORS), order: Math.random() < .5, delivered: false, flash: 0 });
+    }
+    nextHouseD += rnd(150, 210);
+  }
+  while (nextObsD < horizon) {
+    const r = Math.random(), level = Math.min(1, (GAME_TIME - timeLeft) / GAME_TIME);
+    if (r < .38) obstacles.push({ type: "car", x: rnd(ROAD_L + 26, LANE_MID - 22), d: nextObsD + 300, w: 34, h: 58, vd: -rnd(150, 210), color: pick(CAR_COLORS), dir: -1 });
+    else if (r < .62) obstacles.push({ type: "car", x: rnd(LANE_MID + 22, ROAD_R - 26), d: nextObsD, w: 34, h: 58, vd: rnd(70, 120), color: pick(CAR_COLORS), dir: 1 });
+    else if (r < .85) {
+      const x = rnd(ROAD_L + 20, ROAD_R - 20);
+      obstacles.push({ type: "cone", x, d: nextObsD, w: 18, h: 18, vd: 0 });
+      if (Math.random() < .5) obstacles.push({ type: "cone", x: x + (x < LANE_MID ? 24 : -24), d: nextObsD + rnd(-8, 8), w: 18, h: 18, vd: 0 });
+    } else obstacles.push({ type: "can", x: Math.random() < .5 ? ROAD_L + 16 : ROAD_R - 16, d: nextObsD, w: 22, h: 22, vd: 0 });
+    nextObsD += rnd(260, 380) - level * 110;
+  }
+}
+
+// ---------------- actions ----------------
+function toss(side) {
+  if (state !== "play" || tossCd > 0) return;
+  tossCd = .22; tossed++; SFX.toss();
+  pizzas.push({ x: car.x + side * 16, d: car.d + 6, vx: side * 330, vd: speed * .9, t: 0, T: .5, side, spin: 0 });
+}
+function crash() {
+  state = "crashing"; crashT = 1.2; SFX.crash(); music.stop(); music.sad();
+  if (navigator.vibrate) navigator.vibrate([80, 40, 160]);
+  for (let i = 0; i < 40; i++) particles.push({ x: car.x, d: car.d, vx: rnd(-160, 160), vd: rnd(-160, 160), life: rnd(.5, 1.1), c: pick(["#ffcf3f", "#ff7a1a", "#ff3b1a", "#555", "#888"]) });
+}
+
+// ---------------- update ----------------
+function update(dt) {
+  for (const p of particles) { p.x += p.vx * dt; p.d += p.vd * dt; p.life -= dt; }
+  particles = particles.filter(p => p.life > 0);
+  for (const p of popups) { p.t -= dt; p.d += 40 * dt; }
+  popups = popups.filter(p => p.t > 0);
+  for (const h of houses) h.flash = Math.max(0, h.flash - dt);
+
+  if (state === "crashing") { crashT -= dt; if (crashT <= 0) finish("crash"); return; }
+  if (state !== "play") return;
+
+  timeLeft -= dt;
+  if (timeLeft <= lastTick - 1 && timeLeft > 0 && timeLeft < 10.5) { lastTick = Math.ceil(timeLeft); SFX.tick(); }
+  if (timeLeft <= 0) { timeLeft = 0; SFX.end(); finish("time"); return; }
+
+  speed = 230 + (GAME_TIME - timeLeft) * 3.6;      // speeds up over the minute
+  tossCd -= dt;
+
+  // steering
+  if (keys.ArrowLeft) car.tx -= 330 * dt;
+  if (keys.ArrowRight) car.tx += 330 * dt;
+  car.tx = Math.max(ROAD_L + CAR_W / 2 + 2, Math.min(ROAD_R - CAR_W / 2 - 2, car.tx));
+  const dx = car.tx - car.x, maxStep = 420 * dt;
+  const step = Math.max(-maxStep, Math.min(maxStep, dx));
+  car.x += step; car.tilt += ((step / dt) / 420 * .25 - car.tilt) * Math.min(1, dt * 10);
+  car.d += speed * dt; dist += speed * dt;
+
+  spawnAhead();
+  houses = houses.filter(h => h.d > car.d - CAR_Y - 200);
+  obstacles = obstacles.filter(o => o.d > car.d - CAR_Y - 200 && o.d < car.d + LH + 800);
+
+  // obstacles & collisions
+  for (const o of obstacles) {
+    o.d += o.vd * dt;
+    const ow = o.w * .82, oh = o.h * .85;
+    if (Math.abs(o.x - car.x) < (ow + CAR_W * .82) / 2 && Math.abs(o.d - car.d) < (oh + CAR_H * .85) / 2) { crash(); return; }
+  }
+
+  // pizzas in flight
+  for (let i = pizzas.length - 1; i >= 0; i--) {
+    const p = pizzas[i];
+    p.t += dt; p.x += p.vx * dt; p.d += p.vd * dt; p.spin += dt * 14;
+    const inYard = p.side < 0 ? p.x < 94 : p.x > LW - 94;
+    if (p.t >= p.T || inYard) {
+      let hit = null;
+      for (const h of houses) if (h.side === p.side && Math.abs(h.d - p.d) < 52) { hit = h; break; }
+      if (hit && hit.order && !hit.delivered) {
+        hit.delivered = true; hit.flash = .6; delivered++; SFX.deliver();
+        popups.push({ x: hit.side < 0 ? 60 : LW - 60, d: hit.d + 20, text: "+1", t: .9, good: true });
+      } else {
+        SFX.thud();
+        popups.push({ x: p.x, d: p.d, text: hit && hit.delivered ? "already fed" : "miss", t: .7, good: false });
+      }
+      pizzas.splice(i, 1);
+    }
+  }
+}
+
+// ---------------- drawing ----------------
+const sy = d => CAR_Y - (d - car.d);   // world distance -> screen y (logical)
+
+function drawStreet() {
+  const off = car.d % 80;
+  ctx.fillStyle = "#5fae4a"; ctx.fillRect(0, 0, LW, LH);
+  ctx.fillStyle = "#57a243";
+  for (let y = -80 + off; y < LH + 80; y += 80) { ctx.fillRect(0, y, 92, 40); ctx.fillRect(LW - 92, y, 92, 40); }
+  // sidewalks
+  ctx.fillStyle = "#c9c4b8"; ctx.fillRect(92, 0, ROAD_L - 92, LH); ctx.fillRect(ROAD_R, 0, LW - 92 - ROAD_R, LH);
+  ctx.strokeStyle = "#ada79a"; ctx.lineWidth = 1;
+  for (let y = -40 + (car.d % 40); y < LH + 40; y += 40) {
+    ctx.beginPath(); ctx.moveTo(92, y); ctx.lineTo(ROAD_L, y); ctx.moveTo(ROAD_R, y); ctx.lineTo(LW - 92, y); ctx.stroke();
+  }
+  // road
+  ctx.fillStyle = "#3b3d42"; ctx.fillRect(ROAD_L, 0, ROAD_R - ROAD_L, LH);
+  ctx.fillStyle = "#e9e6dc"; ctx.fillRect(ROAD_L + 3, 0, 3, LH); ctx.fillRect(ROAD_R - 6, 0, 3, LH);
+  ctx.fillStyle = "#f2c230";
+  for (let y = -60 + (car.d % 60); y < LH + 60; y += 60) ctx.fillRect(LANE_MID - 2, y, 4, 32);
+}
+
+function drawHouse(h) {
+  const y = sy(h.d), left = h.side < 0;
+  const x0 = left ? 8 : LW - 82, w = 74, hh = 78;
+  if (y < -120 || y > LH + 120) return;
+  // path + doormat target
+  const matX = left ? 88 : LW - 88;
+  ctx.fillStyle = "#d8cdb5"; ctx.fillRect(left ? x0 + w : matX, y - 7, left ? matX - x0 - w : (x0) - matX, 14);
+  if (h.order && !h.delivered) {
+    const pulse = 1 + .15 * Math.sin(performance.now() / 160);
+    ctx.strokeStyle = "rgba(255,207,63,.9)"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(matX, y, 16 * pulse, 0, 7); ctx.stroke();
+  }
+  ctx.fillStyle = h.delivered ? "#4caf50" : "#8b5a2b"; ctx.fillRect(matX - 9, y - 6, 18, 12);
+  // house body (top-down roof)
+  ctx.fillStyle = "rgba(0,0,0,.18)"; ctx.fillRect(x0 + 4, y - hh / 2 + 5, w, hh);
+  ctx.fillStyle = h.color; ctx.fillRect(x0, y - hh / 2, w, hh);
+  ctx.fillStyle = h.roof; ctx.fillRect(x0 + 5, y - hh / 2 + 5, w - 10, hh - 10);
+  ctx.strokeStyle = "rgba(255,255,255,.25)"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(x0 + 5, y); ctx.lineTo(x0 + w - 5, y); ctx.stroke();       // roof ridge
+  ctx.fillStyle = "rgba(0,0,0,.12)"; ctx.fillRect(x0 + 5, y, w - 10, hh / 2 - 5);
+  ctx.fillStyle = "#6d4c41"; ctx.fillRect(left ? x0 + w - 3 : x0 - 1, y - 8, 4, 16);   // door
+  ctx.fillStyle = "#7b8a99"; ctx.fillRect(left ? x0 + 12 : x0 + w - 22, y - hh / 2 + 14, 10, 10); // chimney
+  // order sign
+  if (h.order) {
+    const sx = left ? x0 + w / 2 : x0 + w / 2, syy = y - hh / 2 - 6 + Math.sin(performance.now() / 220 + h.d) * 2;
+    ctx.fillStyle = h.delivered ? "#4caf50" : "#fff"; ctx.strokeStyle = h.delivered ? "#2e7d32" : "#d84315"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(sx, syy, 14, 0, 7); ctx.fill(); ctx.stroke();
+    if (h.delivered) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 3.5; ctx.beginPath(); ctx.moveTo(sx - 6, syy); ctx.lineTo(sx - 1, syy + 5); ctx.lineTo(sx + 7, syy - 5); ctx.stroke(); }
+    else drawPizza(sx, syy, 9, 0);
+  }
+  if (h.flash > 0) { ctx.fillStyle = `rgba(255,240,120,${h.flash * .6})`; ctx.fillRect(x0 - 4, y - hh / 2 - 4, w + 8, hh + 8); }
+}
+
+function drawPizza(x, y, r, rot, c = ctx) {
+  c.save(); c.translate(x, y); c.rotate(rot);
+  c.fillStyle = "#d9a441"; c.beginPath(); c.arc(0, 0, r, 0, 7); c.fill();
+  c.fillStyle = "#e2492b"; c.beginPath(); c.arc(0, 0, r * .8, 0, 7); c.fill();
+  c.fillStyle = "#ffe08a"; c.beginPath(); c.arc(0, 0, r * .66, 0, 7); c.fill();
+  c.fillStyle = "#b3261e"; for (let k = 0; k < 4; k++) { const a = k * 1.6 + .4; c.beginPath(); c.arc(Math.cos(a) * r * .4, Math.sin(a) * r * .4, r * .16, 0, 7); c.fill(); }
+  c.strokeStyle = "rgba(120,60,10,.5)"; c.lineWidth = 1;
+  for (let k = 0; k < 3; k++) { const a = k * Math.PI / 3; c.beginPath(); c.moveTo(-Math.cos(a) * r * .8, -Math.sin(a) * r * .8); c.lineTo(Math.cos(a) * r * .8, Math.sin(a) * r * .8); c.stroke(); }
+  c.restore();
+}
+
+function drawCarShape(x, y, w, hgt, color, dir, tilt = 0, player = false) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(tilt); if (dir < 0) ctx.rotate(Math.PI);
+  ctx.fillStyle = "rgba(0,0,0,.28)"; ctx.fillRect(-w / 2 + 3, -hgt / 2 + 5, w, hgt);
+  ctx.fillStyle = "#111"; for (const [wx, wy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) ctx.fillRect(wx * (w / 2) - 3, wy * hgt * .3 - 6, 6, 12);
+  ctx.fillStyle = color; roundRect(-w / 2, -hgt / 2, w, hgt, 8); ctx.fill();
+  ctx.fillStyle = "#9fd3f0"; roundRect(-w / 2 + 4, -hgt / 2 + 9, w - 8, 12, 3); ctx.fill();   // windshield
+  ctx.fillStyle = "#7fb4d1"; roundRect(-w / 2 + 5, hgt / 2 - 15, w - 10, 8, 3); ctx.fill();   // rear window
+  ctx.fillStyle = "#fff6c0"; ctx.fillRect(-w / 2 + 3, -hgt / 2, 7, 3); ctx.fillRect(w / 2 - 10, -hgt / 2, 7, 3); // headlights
+  if (player) {
+    ctx.fillStyle = "#fff"; roundRect(-12, -6, 24, 16, 3); ctx.fill();                   // roof sign
+    ctx.fillStyle = "#e2492b"; ctx.font = "900 7px system-ui,sans-serif"; ctx.textAlign = "center"; ctx.fillText("PIZZA", 0, 4.5);
+    ctx.fillStyle = "#f4d03f"; ctx.fillRect(-w / 2 - 2, 14, 3, 10); ctx.fillRect(w / 2 - 1, 14, 3, 10); // open windows
+  }
+  ctx.restore();
+}
+function roundRect(x, y, w, h, r) { ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h); }
+
+function drawObstacle(o) {
+  const y = sy(o.d);
+  if (y < -80 || y > LH + 80) return;
+  if (o.type === "car") drawCarShape(o.x, y, o.w, o.h, o.color, o.dir);
+  else if (o.type === "cone") {
+    ctx.fillStyle = "rgba(0,0,0,.25)"; ctx.fillRect(o.x - 8, y - 6, 18, 16);
+    ctx.fillStyle = "#ff6a00"; ctx.beginPath(); ctx.arc(o.x, y, 9, 0, 7); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(o.x, y, 5.5, 0, 7); ctx.fill();
+    ctx.fillStyle = "#ff6a00"; ctx.beginPath(); ctx.arc(o.x, y, 3, 0, 7); ctx.fill();
+  } else {
+    ctx.fillStyle = "rgba(0,0,0,.25)"; ctx.beginPath(); ctx.arc(o.x + 3, y + 4, 11, 0, 7); ctx.fill();
+    ctx.fillStyle = "#5b6770"; ctx.beginPath(); ctx.arc(o.x, y, 11, 0, 7); ctx.fill();
+    ctx.strokeStyle = "#3d474e"; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(o.x, y, 7, 0, 7); ctx.stroke();
+    ctx.fillStyle = "#8a969e"; ctx.fillRect(o.x - 4, y - 1.5, 8, 3);
+  }
+}
+
+// ---------------- HUD & touch controls ----------------
+let touchUI = matchMedia("(pointer: coarse)").matches;
+const ptrs = new Map();
+function tossButtons() {
+  const r = Math.min(46, VW * .11), y = VH - r - 24;
+  return { L: { x: VW - r * 3.4, y, r }, R: { x: VW - r - 16, y, r } };
+}
+function drawHUD() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  // timer
+  const sec = Math.ceil(timeLeft), low = timeLeft < 10;
+  ctx.fillStyle = "rgba(20,10,5,.7)"; roundRect(VW / 2 - 62, 12, 124, 50, 14); ctx.fill();
+  ctx.fillStyle = low && Math.floor(timeLeft * 4) % 2 ? "#ff5a3a" : "#fff8ec";
+  ctx.font = "900 30px system-ui,sans-serif"; ctx.textAlign = "center";
+  ctx.fillText(`${Math.floor(Math.max(0, sec) / 60)}:${String(Math.max(0, sec) % 60).padStart(2, "0")}`, VW / 2, 48);
+  // timer bar
+  ctx.fillStyle = "rgba(255,255,255,.2)"; roundRect(VW / 2 - 52, 56, 104, 4, 2); ctx.fill();
+  ctx.fillStyle = low ? "#ff5a3a" : "#ffcf3f"; roundRect(VW / 2 - 52, 56, 104 * timeLeft / GAME_TIME, 4, 2); ctx.fill();
+  // score
+  ctx.fillStyle = "rgba(20,10,5,.7)"; roundRect(12, 12, 112, 50, 14); ctx.fill();
+  drawPizzaAt(34, 37, 13);
+  ctx.fillStyle = "#ffcf3f"; ctx.font = "900 26px system-ui,sans-serif"; ctx.textAlign = "left"; ctx.fillText(delivered, 54, 46);
+  ctx.fillStyle = "rgba(255,248,236,.7)"; ctx.font = "11px system-ui,sans-serif"; ctx.fillText(`${tossed} tossed`, 54, 59);
+  // speed
+  ctx.fillStyle = "rgba(20,10,5,.7)"; roundRect(VW - 102, 12, 90, 50, 14); ctx.fill();
+  ctx.fillStyle = "#fff8ec"; ctx.font = "900 22px system-ui,sans-serif"; ctx.textAlign = "center"; ctx.fillText(Math.round(speed / 8), VW - 57, 42);
+  ctx.font = "10px system-ui,sans-serif"; ctx.fillText("MPH", VW - 57, 56);
+  drawMute();
+
+  if (touchUI && state === "play") {
+    const B = tossButtons();
+    for (const [k, b] of Object.entries(B)) {
+      const held = [...ptrs.values()].some(p => p.role === k);
+      ctx.fillStyle = held ? "rgba(255,207,63,.75)" : "rgba(255,207,63,.45)"; ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 7); ctx.fill();
+      ctx.strokeStyle = "#fff8ec"; ctx.lineWidth = 3; ctx.stroke();
+      drawPizzaAt(b.x, b.y - 7, b.r * .32);
+      ctx.fillStyle = "#3a1404"; ctx.font = `900 ${Math.round(b.r * .3)}px system-ui,sans-serif`; ctx.textAlign = "center";
+      ctx.fillText(k === "L" ? "◀ TOSS" : "TOSS ▶", b.x, b.y + b.r * .5);
+    }
+    const steering = [...ptrs.values()].some(p => p.role === "steer");
+    if (!steering && timeLeft > GAME_TIME - 4) {
+      ctx.fillStyle = "rgba(255,248,236,.85)"; ctx.font = "700 15px system-ui,sans-serif";
+      ctx.fillText("← drag here to steer →", VW * .3, VH - 40);
+    }
+  }
+  ctx.textAlign = "left";
+}
+function muteButton() { return { x: VW - 57, y: 88, r: 18 }; }
+function drawMute() {
+  const b = muteButton();
+  ctx.fillStyle = "rgba(20,10,5,.7)"; ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 7); ctx.fill();
+  ctx.fillStyle = "#fff8ec"; ctx.beginPath();
+  ctx.moveTo(b.x - 9, b.y - 4); ctx.lineTo(b.x - 5, b.y - 4); ctx.lineTo(b.x + 1, b.y - 9); ctx.lineTo(b.x + 1, b.y + 9); ctx.lineTo(b.x - 5, b.y + 4); ctx.lineTo(b.x - 9, b.y + 4); ctx.fill();
+  ctx.strokeStyle = "#fff8ec"; ctx.lineWidth = 2; ctx.beginPath();
+  if (music.on) { ctx.arc(b.x + 2, b.y, 5, -.9, .9); ctx.moveTo(b.x + 6.5, b.y - 7); ctx.arc(b.x + 2, b.y, 9, -.9, .9); }
+  else { ctx.moveTo(b.x + 4, b.y - 5); ctx.lineTo(b.x + 11, b.y + 5); ctx.moveTo(b.x + 11, b.y - 5); ctx.lineTo(b.x + 4, b.y + 5); }
+  ctx.stroke();
+}
+function drawPizzaAt(x, y, r) { ctx.save(); drawPizza(x, y, r, 0); ctx.restore(); }
+
+function render() {
+  ctx.setTransform(DPR * S, 0, 0, DPR * S, 0, 0);
+  drawStreet();
+  for (const h of houses) drawHouse(h);
+  for (const o of obstacles) drawObstacle(o);
+  if (state !== "crashing" || crashT > .9) drawCarShape(car.x, CAR_Y, CAR_W, CAR_H, "#d7322b", 1, car.tilt, true);
+  else { ctx.fillStyle = "#2a2a2a"; ctx.beginPath(); ctx.ellipse(car.x, CAR_Y, 22, 32, car.tilt, 0, 7); ctx.fill(); }
+  for (const p of pizzas) {
+    const k = p.t / p.T, lift = Math.sin(k * Math.PI) * 18, y = sy(p.d);
+    ctx.fillStyle = "rgba(0,0,0,.25)"; ctx.beginPath(); ctx.ellipse(p.x, y + 4, 9, 4, 0, 0, 7); ctx.fill();
+    drawPizza(p.x, y - lift, 9 + lift * .15, p.spin);
+  }
+  for (const p of particles) { ctx.globalAlpha = Math.min(1, p.life * 1.5); ctx.fillStyle = p.c; ctx.fillRect(p.x - 3, sy(p.d) - 3, 6, 6); }
+  ctx.globalAlpha = 1;
+  ctx.textAlign = "center";
+  for (const p of popups) {
+    ctx.globalAlpha = Math.min(1, p.t * 2);
+    ctx.font = p.good ? "900 22px system-ui,sans-serif" : "700 12px system-ui,sans-serif";
+    ctx.fillStyle = "#000"; ctx.fillText(p.text, p.x + 1.5, sy(p.d) + 1.5);
+    ctx.fillStyle = p.good ? "#ffcf3f" : "#ffffff"; ctx.fillText(p.text, p.x, sy(p.d));
+  }
+  ctx.globalAlpha = 1;
+  if (state === "crashing") { ctx.fillStyle = `rgba(255,60,20,${Math.max(0, crashT - .7)})`; ctx.fillRect(0, 0, LW, LH); }
+  drawHUD();
+}
+
+// ---------------- title art: our original delivery driver ----------------
+function drawHero() {
+  const c = document.getElementById("hero").getContext("2d");
+  c.clearRect(0, 0, 240, 200);
+  c.save(); c.translate(120, 108);
+  c.fillStyle = "#d7322b"; c.beginPath(); c.ellipse(0, 74, 70, 36, 0, Math.PI, 0); c.fill();   // red uniform
+  c.fillStyle = "#fff"; c.font = "900 15px system-ui,sans-serif"; c.textAlign = "center"; c.fillText("PIZZA", 0, 64);
+  c.fillStyle = "#e9a877"; c.fillRect(-12, 24, 24, 20);
+  c.fillStyle = "#f0b688"; c.beginPath(); c.ellipse(0, 0, 36, 40, 0, 0, 7); c.fill();           // face
+  c.fillStyle = "#e9a877"; c.beginPath(); c.ellipse(-36, 4, 7, 10, 0, 0, 7); c.ellipse(36, 4, 7, 10, 0, 0, 7); c.fill();
+  c.fillStyle = "#d7322b"; c.beginPath(); c.ellipse(0, -24, 40, 22, 0, Math.PI, 0); c.fill();    // cap
+  c.fillRect(-40, -26, 80, 8); c.fillStyle = "#a8231e"; c.beginPath(); c.ellipse(22, -20, 34, 8, .1, 0, 7); c.fill(); // brim
+  c.fillStyle = "#fff"; c.beginPath(); c.arc(0, -36, 8, 0, 7); c.fill();
+  c.fillStyle = "#d7322b"; c.font = "900 10px system-ui,sans-serif"; c.fillText("P", 0, -32);
+  c.fillStyle = "#2b1a12"; c.beginPath(); c.arc(-13, 2, 4, 0, 7); c.arc(13, 2, 4, 0, 7); c.fill();   // eyes
+  c.strokeStyle = "#2b1a12"; c.lineWidth = 3; c.lineCap = "round";
+  c.beginPath(); c.moveTo(-19, -9); c.lineTo(-7, -11); c.moveTo(19, -9); c.lineTo(7, -11); c.stroke();
+  c.beginPath(); c.arc(0, 14, 12, .15 * Math.PI, .85 * Math.PI); c.stroke();                // grin
+  c.restore();
+  drawPizza(196, 140, 28, .3, c);   // pizza in hand
+}
+
+// ---------------- input ----------------
+addEventListener("keydown", e => {
+  keys[e.code] = true;
+  if (e.code.startsWith("Arrow") || e.code === "Space") e.preventDefault();
+  if (e.code === "KeyA" || e.code === "KeyZ") toss(-1);
+  if (e.code === "KeyD" || e.code === "KeyX") toss(1);
+  if (e.code === "KeyM") music.toggle();
+  if (e.code === "Enter" && state !== "play" && state !== "crashing") startGame();
+  if (e.code.startsWith("Key")) touchUI = false;
+});
+addEventListener("keyup", e => { keys[e.code] = false; });
+cv.addEventListener("pointerdown", e => {
+  e.preventDefault(); audio();
+  if (e.pointerType === "touch") touchUI = true;
+  if (state !== "play") return;
+  const mb = muteButton();
+  if (Math.hypot(e.clientX - mb.x, e.clientY - mb.y) < mb.r * 1.3) { music.toggle(); return; }
+  const B = tossButtons();
+  for (const [k, b] of Object.entries(B)) {
+    if (Math.hypot(e.clientX - b.x, e.clientY - b.y) < b.r * 1.15) { toss(k === "L" ? -1 : 1); ptrs.set(e.pointerId, { role: k }); return; }
+  }
+  ptrs.set(e.pointerId, { role: "steer", lx: e.clientX });
+});
+addEventListener("pointermove", e => {
+  const p = ptrs.get(e.pointerId);
+  if (p && p.role === "steer" && state === "play") { car.tx += (e.clientX - p.lx) / S * 1.15; p.lx = e.clientX; }
+});
+const endP = e => ptrs.delete(e.pointerId);
+addEventListener("pointerup", endP); addEventListener("pointercancel", endP);
+document.getElementById("go").onclick = startGame;
+document.getElementById("again").onclick = startGame;
+document.getElementById("home").onclick = toTitle;
+window.onAndroidBack = () => { if (state === "play" || state === "crashing" || state === "result") { toTitle(); return true; } return false; };
+
+// ---------------- loop ----------------
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  if (state === "play" || state === "crashing") { update(dt); render(); }
+  if (state === "play") music.tick();
+  requestAnimationFrame(frame);
+}
+reset();
+drawHero();
+toTitle();
+render();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

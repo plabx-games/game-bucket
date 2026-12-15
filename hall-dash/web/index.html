@@ -1,0 +1,721 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Hall Dash</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+  #game,#ui{position:fixed;inset:0;width:100vw;height:100vh;display:block}
+  #game{image-rendering:pixelated;image-rendering:crisp-edges}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<canvas id="ui"></canvas>
+<script>
+"use strict";
+// =====================================================================
+//  HALL DASH — an 8-bit run-from-the-collapse platformer (10 stages)
+// =====================================================================
+const TS = 8, ROWS = 18, RH = 144, STAGES = 5;
+// Canvas height: menus use the full 144-px world height; gameplay zooms in (116 px) so the runner looks bigger.
+const ZOOM_H = 116;
+let H = RH;
+const cv = document.getElementById("game"), g = cv.getContext("2d");
+const ui = document.getElementById("ui"), u = ui.getContext("2d");
+let RW = 256, VW = 0, VH = 0, DPR = 1;
+function resize() {
+  VW = innerWidth; VH = innerHeight; DPR = Math.min(2, devicePixelRatio || 1);
+  RW = Math.max(160, Math.min(330, Math.round(H * VW / VH)));
+  cv.width = RW; cv.height = H; g.imageSmoothingEnabled = false;
+  ui.width = VW * DPR; ui.height = VH * DPR; u.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+addEventListener("resize", resize); resize();
+
+// ---------------- 3x5 pixel font ----------------
+const FONT = {
+  A: "010101111101101", B: "110101110101110", C: "011100100100011", D: "110101101101110", E: "111100110100111",
+  F: "111100110100100", G: "011100101101011", H: "101101111101101", I: "111010010010111", J: "001001001101010",
+  K: "101101110101101", L: "100100100100111", M: "101111111101101", N: "110101101101101", O: "010101101101010",
+  P: "110101110100100", Q: "010101101110011", R: "110101110101101", S: "011100010001110", T: "111010010010010",
+  U: "101101101101111", V: "101101101101010", W: "101101111111101", X: "101101010101101", Y: "101101010010010",
+  Z: "111001010100111", 0: "111101101101111", 1: "010110010010111", 2: "110001010100111", 3: "110001010001110",
+  4: "101101111001001", 5: "111100110001110", 6: "011100111101111", 7: "111001010010010", 8: "111101111101111",
+  9: "111101111001110", "!": "010010010000010", ".": "000000000000010", ":": "000010000010000", "'": "010010000000000",
+  "/": "001001010100100", "-": "000000111000000", "<": "001010100010001", ">": "100010001010100", "?": "110001010000010",
+  "+": "000010111010000", "(": "010100100100010", ")": "010001001001010", ",": "000000000010100", " ": "000000000000000",
+};
+function drawStr(s, x, y, sc, col) {
+  g.fillStyle = col;
+  for (let i = 0; i < s.length; i++) {
+    const f = FONT[s[i]]; if (!f) continue;
+    for (let b = 0; b < 15; b++) if (f[b] === "1") g.fillRect(x + i * 4 * sc + (b % 3) * sc, y + ((b / 3) | 0) * sc, sc, sc);
+  }
+}
+function text(s, x, y, sc = 1, col = "#fff", align = "left", shadow = "#000") {
+  s = String(s).toUpperCase();
+  const w = s.length * 4 * sc - sc;
+  if (align === "center") x -= Math.floor(w / 2); else if (align === "right") x -= w;
+  x = Math.round(x); y = Math.round(y);
+  if (shadow) { const o = Math.max(1, Math.floor(sc / 2)); drawStr(s, x + o, y + o, sc, shadow); }
+  drawStr(s, x, y, sc, col);
+  return w;
+}
+
+// ---------------- avatar ----------------
+const SKINS = [{ name: "TONE 1", col: "#f9dcc4" }, { name: "TONE 2", col: "#f0c29a" }, { name: "TONE 3", col: "#d9a06e" }, { name: "TONE 4", col: "#b57a4c" }, { name: "TONE 5", col: "#8d5a3a" }, { name: "TONE 6", col: "#5a3a25" }];
+const HAIR_STYLES = ["BALD", "BUZZ", "SHORT", "SIDE PART", "SPIKY", "CURLY", "AFRO", "LONG", "PONYTAIL", "MOHAWK", "CAP", "BEANIE", "HEADBAND"].map(name => ({ name }));
+const HAIR_COLORS = [{ name: "BLACK", col: "#1e1410" }, { name: "BROWN", col: "#6b3e1e" }, { name: "AUBURN", col: "#8e3b1f" }, { name: "BLONDE", col: "#e2b857" }, { name: "PLATINUM", col: "#f1ead2" }, { name: "GRAY", col: "#9a9a9a" }, { name: "RED", col: "#c0392b" }, { name: "BLUE", col: "#3a6fd8" }, { name: "GREEN", col: "#22aa55" }, { name: "PINK", col: "#ff6fb5" }, { name: "PURPLE", col: "#8e44ad" }];
+const JACKETS = [{ name: "NONE" }, { name: "GRAY HOODIE", col: "#8a939b", hood: 1 }, { name: "RED HOODIE", col: "#c0392b", hood: 1 }, { name: "VARSITY", col: "#1d3557", sleeve: "#f1f1f1" }, { name: "DENIM", col: "#4a6fa5" }, { name: "LEATHER", col: "#2a2a2a" }, { name: "BLAZER", col: "#2c3e50" }, { name: "TRACK", col: "#27ae60", stripe: "#ffffff" }, { name: "PUFFER", col: "#f39c12", puffy: 1 }];
+const SHIRTS = [{ name: "RED", col: "#e74c3c" }, { name: "BLUE", col: "#3498db" }, { name: "GREEN", col: "#2ecc71" }, { name: "YELLOW", col: "#f1c40f" }, { name: "PURPLE", col: "#9b59b6" }, { name: "WHITE", col: "#ecf0f1" }, { name: "BLACK", col: "#2b2b2b" }, { name: "PINK", col: "#ff7eb6" }, { name: "TEAL", col: "#1abc9c" }, { name: "ORANGE", col: "#e67e22" },
+  { name: "STRIPES", col: "#ecf0f1", col2: "#e74c3c", pat: "stripes" }, { name: "STAR TEE", col: "#2b2b2b", col2: "#f1c40f", pat: "star" }, { name: "PLAID", col: "#c0392b", col2: "#2b2b2b", pat: "plaid" }, { name: "TIE-DYE", col: "#9b59b6", pat: "tiedye" }];
+const PANTS = [{ name: "JEANS", col: "#3f5f9a" }, { name: "DARK JEANS", col: "#1d3557" }, { name: "BLACK", col: "#1a1a1a" }, { name: "KHAKIS", col: "#c8a97e" }, { name: "SWEATS", col: "#8a939b" }, { name: "CARGO", col: "#5b6b3a" }, { name: "RED TRACK", col: "#c0392b" },
+  { name: "SHORTS", col: "#2c3e50", style: "shorts" }, { name: "JEAN SHORTS", col: "#5b7fb8", style: "shorts" }, { name: "PLAID SKIRT", col: "#8e2a20", col2: "#2b2b2b", style: "skirt" }];
+const SHOES = [{ name: "BLACK", col: "#1a1a1a" }, { name: "WHITE KICKS", col: "#f5f5f5" }, { name: "RED KICKS", col: "#e74c3c" }, { name: "BLUE KICKS", col: "#3498db" }, { name: "BOOTS", col: "#6b3e1e", high: 1 }, { name: "NEON", col: "#b6ff00" }, { name: "HIGH-TOPS", col: "#8e44ad", high: 1 }];
+const EXTRAS = ["NONE", "GLASSES", "SHADES", "BACKPACK", "HEADPHONES"].map(name => ({ name }));
+const AV_KEYS = { skin: SKINS, hair: HAIR_STYLES, hairColor: HAIR_COLORS, jacket: JACKETS, shirt: SHIRTS, pants: PANTS, shoes: SHOES, extra: EXTRAS };
+let avatar = Object.assign({ skin: 1, hair: 4, hairColor: 1, jacket: 0, shirt: 1, pants: 0, shoes: 1, extra: 0 }, JSON.parse(localStorage.getItem("hallDashAvatar") || "{}"));
+for (const k in AV_KEYS) { const n = AV_KEYS[k].length; avatar[k] = (((avatar[k] | 0) % n) + n) % n; }
+const saveAvatar = () => localStorage.setItem("hallDashAvatar", JSON.stringify(avatar));
+
+// Draws the 8x16 sprite with its top-left at (x,y). pose: stand | run | jump | crouch
+function drawAvatar(c, x, y, av, pose, frame, face, s = 1) {
+  const P = (cx, cy, w, h, col) => { c.fillStyle = col; c.fillRect(Math.round(face < 0 ? x + (8 - cx - w) * s : x + cx * s), Math.round(y + cy * s), w * s, h * s); };
+  const skin = SKINS[av.skin].col, hair = HAIR_COLORS[av.hairColor].col, sh = SHIRTS[av.shirt], jk = JACKETS[av.jacket];
+  const pt = PANTS[av.pants], sho = SHOES[av.shoes], ex = EXTRAS[av.extra].name;
+  const crouch = pose === "crouch", hy = crouch ? 7 : 0, hx = crouch ? 1 : 0;
+  const H2 = (cx, cy, w, h) => P(cx + hx, cy + hy, w, h, hair);
+  // things behind the body
+  if (ex === "BACKPACK") { if (crouch) P(0, 12, 2, 3, "#c0392b"); else { P(0, 7, 1, 5, "#c0392b"); P(0, 9, 1, 1, "#7a1f1a"); } }
+  if (jk.hood && !crouch) P(0, 5, 2, 3, jk.col);
+  // head + face
+  P(1 + hx, hy + 1, 6, 6, skin);
+  P(5 + hx, hy + 3, 1, 2, "#111"); P(6 + hx, hy + 5, 1, 1, "#a0522d");
+  switch (HAIR_STYLES[av.hair].name) {
+    case "BALD": P(2 + hx, hy + 1, 2, 1, "rgba(255,255,255,.55)"); break;
+    case "BUZZ": c.globalAlpha = .7; H2(1, 1, 6, 1); H2(1, 2, 1, 2); c.globalAlpha = 1; break;
+    case "SHORT": H2(1, 0, 6, 2); H2(1, 2, 1, 2); break;
+    case "SIDE PART": H2(1, 0, 6, 2); H2(1, 2, 1, 2); H2(5, 2, 2, 1); break;
+    case "SPIKY": H2(1, 1, 6, 1); H2(1, 0, 1, 1); H2(3, -1, 1, 2); H2(5, 0, 1, 1); H2(6, -1, 1, 1); H2(1, 2, 1, 2); break;
+    case "CURLY": H2(1, 0, 6, 2); H2(0, 1, 1, 3); H2(2, -1, 1, 1); H2(4, -1, 1, 1); H2(6, -1, 1, 1); H2(1, 2, 1, 2); break;
+    case "AFRO": H2(0, -2, 8, 4); H2(0, 2, 2, 3); break;
+    case "LONG": H2(1, 0, 6, 2); H2(0, 1, 2, 6); break;
+    case "PONYTAIL": H2(1, 0, 6, 2); H2(1, 2, 1, 1); H2(0, 2, 1, 4); break;
+    case "MOHAWK": H2(3, -2, 2, 3); break;
+    case "CAP": H2(1, 0, 6, 2); H2(6, 1, 2, 1); break;
+    case "BEANIE": H2(1, -1, 6, 3); H2(3, -2, 2, 1); P(1 + hx, hy + 1, 6, 1, "rgba(0,0,0,.25)"); break;
+    case "HEADBAND": H2(1, 0, 6, 2); H2(1, 2, 1, 2); P(1 + hx, hy + 2, 6, 1, "#e74c3c"); break;
+  }
+  if (ex === "GLASSES") { P(4 + hx, hy + 3, 3, 1, "#222"); P(6 + hx, hy + 4, 1, 1, "#222"); }
+  if (ex === "SHADES") P(3 + hx, hy + 3, 4, 2, "#111");
+  if (ex === "HEADPHONES") { P(1 + hx, hy, 6, 1, "#333"); P(2 + hx, hy + 2, 2, 3, "#e74c3c"); }
+  if (crouch) {
+    P(1, 13, 6, 2, jk.col || sh.col); if (jk.col) P(4, 13, 2, 2, sh.col);
+    P(6, 13, 1, 1, skin);
+    P(1, 15, 3, 1, pt.style ? skin : pt.col); P(4, 15, 3, 1, sho.col);
+    return;
+  }
+  // shirt
+  P(1, 7, 6, 5, sh.col);
+  if (sh.pat === "stripes") { P(1, 8, 6, 1, sh.col2); P(1, 10, 6, 1, sh.col2); }
+  if (sh.pat === "star") P(4, 8, 2, 2, sh.col2);
+  if (sh.pat === "plaid") { P(1, 9, 6, 1, sh.col2); P(3, 7, 1, 5, sh.col2); }
+  if (sh.pat === "tiedye") { P(2, 8, 1, 1, "#f1c40f"); P(4, 7, 1, 1, "#e74c3c"); P(5, 9, 1, 1, "#3498db"); P(3, 10, 1, 1, "#2ecc71"); P(1, 10, 1, 1, "#e67e22"); P(6, 8, 1, 1, "#2ecc71"); }
+  // jacket
+  let armCol = "rgba(0,0,0,.18)";
+  if (jk.col) {
+    if (jk.puffy) { P(0, 7, 8, 5, jk.col); P(0, 9, 8, 1, "rgba(0,0,0,.2)"); P(5, 7, 1, 5, sh.col); }
+    else { P(1, 7, 3, 5, jk.col); P(6, 7, 1, 5, jk.col); }
+    if (jk.stripe) P(1, 7, 1, 5, jk.stripe);
+    armCol = jk.sleeve || jk.col;
+  }
+  const swing = pose === "run" ? (frame ? 1 : -1) : 0;
+  P(3 + swing, 8, 2, 3, armCol); P(3 + swing, 11, 2, 1, skin);
+  // legs (shorts and skirts show skin below the hem) + shoes (boots / high-tops are taller)
+  const bare = !!pt.style;
+  const leg = (cx, cy, w, h) => { for (let r = 0; r < h; r++) P(cx, cy + r, w, 1, bare && r > 0 ? skin : pt.col); };
+  const foot = (cx, fy, w) => { P(cx, fy, w, 1, sho.col); if (sho.high) P(cx, fy - 1, w, 1, sho.col); };
+  if (pose === "jump") { P(1, 12, 6, 1, pt.col); P(1, 13, 6, 1, bare ? skin : pt.col); foot(1, 14, 2); foot(5, 14, 2); }
+  else if (pose === "run" && frame) { leg(0, 12, 3, 3); leg(5, 12, 3, 3); foot(0, 15, 3); foot(5, 15, 3); }
+  else { leg(2, 12, 2, 3); leg(4, 12, 2, 3); foot(2, 15, 2); foot(4, 15, 2); }
+  if (pt.style === "skirt") { P(1, 12, 6, 2, pt.col); P(1, 13, 6, 1, pt.col2); }
+}
+
+// ---------------- stage themes: five areas of the school ----------------
+const THEMES = [
+  { name: "MAIN HALLWAY",    wall: "#e9dfc6", trim: "#b5523b", ceil: "#d9dcdf", ceil2: "#a9aeb3", sky: "#8fd3f4", locker: "#3a6fd8", locker2: "#24489a", door: "#a0683a", floorA: "#dcd6c8", floorB: "#a39b8e", base: "#4a4a4f", base2: "#38383c", book1: "#c0392b", book2: "#2980b9", roomBase: 100 },
+  { name: "SCIENCE WING",    wall: "#d4ecdc", trim: "#2e8b57", ceil: "#e6eaea", ceil2: "#b0b8b8", sky: "#8fd3f4", locker: "#8a969e", locker2: "#5d6a72", door: "#6d4c41", floorA: "#f4f6f4", floorB: "#b9d8c6", base: "#3e4a44", base2: "#2c3530", book1: "#27ae60", book2: "#8e44ad", roomBase: 200 },
+  { name: "GYM LOCKER ROOM", wall: "#f3e6c8", trim: "#c0392b", ceil: "#dcd8cf", ceil2: "#aaa59a", sky: "#f9c784", locker: "#c0392b", locker2: "#8a241a", door: "#7a5230", floorA: "#e0a96d", floorB: "#c48a4f", base: "#4a3826", base2: "#33261a", book1: "#f39c12", book2: "#2c3e50", roomBase: 300 },
+  { name: "CAFETERIA",       wall: "#fff1b8", trim: "#e67e22", ceil: "#efeadb", ceil2: "#c4bda8", sky: "#fbd38d", locker: "#16a085", locker2: "#0d6b58", door: "#8e5a2b", floorA: "#e74c3c", floorB: "#f6f2ee", base: "#4a3a3a", base2: "#342828", book1: "#d35400", book2: "#16a085", roomBase: 400 },
+  { name: "LIBRARY",         wall: "#6b4632", trim: "#3b2418", ceil: "#8a6a55", ceil2: "#5b4232", sky: "#1d2a4a", locker: "#4a2c1c", locker2: "#2e1a10", door: "#3b2418", floorA: "#8e2a36", floorB: "#6e1f2a", base: "#2a1a14", base2: "#1a100c", book1: "#2c3e50", book2: "#b7950b", roomBase: 500, shelves: true },
+];
+const BOOKC = ["#c0392b", "#2980b9", "#27ae60", "#f39c12", "#8e44ad", "#16a085", "#d35400", "#ecf0f1"];
+const hash = (a, b) => { let h = (a * 374761393 + b * 668265263) | 0; h = (h ^ (h >>> 13)) * 1274126177; return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+function tileCanvas(fn) { const c = document.createElement("canvas"); c.width = c.height = TS; fn(c.getContext("2d")); return c; }
+let TILES = {};
+function buildTiles(th) {
+  const speck = (x, base, dark, seed) => { x.fillStyle = base; x.fillRect(0, 0, 8, 8); x.fillStyle = dark; for (let i = 0; i < 64; i++) if (hash(i, seed) < .18) x.fillRect(i % 8, i >> 3, 1, 1); };
+  TILES = {
+    // checkered school floor tile
+    top: tileCanvas(x => { x.fillStyle = th.floorA; x.fillRect(0, 0, 8, 8); x.fillStyle = th.floorB; x.fillRect(0, 0, 4, 4); x.fillRect(4, 4, 4, 4); x.fillStyle = "rgba(255,255,255,.35)"; x.fillRect(0, 0, 8, 1); x.fillStyle = "rgba(0,0,0,.25)"; x.fillRect(0, 7, 8, 1); }),
+    // concrete under the floor
+    dirt: tileCanvas(x => speck(x, th.base, th.base2, 2)),
+    // a stack of two textbooks (the "crate" you jump over)
+    crate: tileCanvas(x => {
+      x.fillStyle = th.book1; x.fillRect(0, 0, 8, 4); x.fillStyle = th.book2; x.fillRect(1, 4, 7, 4);
+      x.fillStyle = "#f5f0e0"; x.fillRect(7, 1, 1, 2); x.fillRect(1, 5, 1, 2);
+      x.fillStyle = "rgba(255,255,255,.35)"; x.fillRect(1, 1, 4, 1); x.fillRect(3, 5, 3, 1);
+      x.fillStyle = "rgba(0,0,0,.3)"; x.fillRect(0, 3, 8, 1); x.fillRect(1, 7, 7, 1);
+    }),
+    // fallen drop-ceiling panels (duck under these)
+    rock: tileCanvas(x => { x.fillStyle = th.ceil; x.fillRect(0, 0, 8, 8); x.fillStyle = th.ceil2; x.fillRect(0, 7, 8, 1); x.fillRect(7, 0, 1, 8); x.fillRect(2, 2, 1, 1); x.fillRect(5, 4, 1, 1); x.fillRect(3, 6, 1, 1); }),
+    // bottom edge: a dangling light fixture
+    rockEdge: tileCanvas(x => { x.fillStyle = th.ceil; x.fillRect(0, 0, 8, 5); x.fillStyle = th.ceil2; x.fillRect(0, 4, 8, 1); x.fillRect(7, 0, 1, 5); x.fillStyle = "#888"; x.fillRect(1, 5, 6, 1); x.fillStyle = "#fffbe0"; x.fillRect(1, 6, 6, 1); x.fillStyle = "#555"; x.fillRect(3, 7, 1, 1); }),
+  };
+}
+
+// ---------------- level generation (seeded, so each stage is always the same) ----------------
+function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const EMPTY = 0, GROUND = 1, CRATE = 2, ROCK = 3;
+function genLevel(s) {
+  s = s * 2 - 1;   // 5 stages spread over difficulty 1,3,5,7,9
+  const R = mulberry32(s * 7919 + 13), len = 100 + s * 26, L = [];
+  const col = (ground = true) => { const a = new Uint8Array(ROWS); if (ground) for (let r = 15; r < ROWS; r++) a[r] = GROUND; L.push(a); return a; };
+  const flat = n => { for (let i = 0; i < n; i++) col(); };
+  flat(14);
+  const maxPit = Math.min(4, 2 + Math.floor(s / 3));
+  while (L.length < len - 16) {
+    const r = R();
+    if (r < .16) flat(2 + (R() * 3 | 0));
+    else if (r < .38) {                                   // crates to jump over
+      const hgt = s >= 3 && R() < .45 ? 2 : 1, n = R() < .3 ? 2 : 1;
+      for (let i = 0; i < n; i++) { const a = col(); for (let k = 0; k < hgt; k++) a[14 - k] = CRATE; }
+      flat(3);
+    } else if (r < .56) {                                 // a gap to jump
+      const w = 2 + (R() * (maxPit - 1) | 0);
+      for (let i = 0; i < w; i++) col(false);
+      flat(3);
+    } else if (r < .78) {                                 // hanging rock: crouch to crawl under
+      const w = 3 + (R() * Math.min(7, s + 1) | 0);
+      for (let i = 0; i < w; i++) { const a = col(); for (let k = 0; k <= 13; k++) a[k] = ROCK; }
+      flat(3);
+    } else if (r < .88) {                                 // crate stairs
+      col()[14] = CRATE; { const a = col(); a[14] = a[13] = CRATE; } { const a = col(); a[14] = a[13] = CRATE; }
+      if (s >= 2 && R() < .5) for (let i = 0; i < 2; i++) col(false);
+      flat(3);
+    } else if (s >= 4) {                                  // wide gap with a floating crate step
+      for (let i = 0; i < 6; i++) { const a = col(false); if (i === 2 || i === 3) a[13] = CRATE; }
+      flat(3);
+    } else flat(3);
+  }
+  flat(16);
+  return L;
+}
+
+// ---------------- sound & original chiptune ----------------
+let ac = null, musicOn = localStorage.getItem("hallDashMusic") !== "off", bus = null;
+function audio() {
+  if (!ac) { try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (_) {} }
+  if (ac && ac.state === "suspended") ac.resume();
+  if (ac && !bus) { bus = ac.createGain(); bus.gain.value = musicOn ? .25 : 0; bus.connect(ac.destination); }
+}
+function beep(f, d, type = "square", v = .05, f2 = 0, delay = 0, dest) {
+  if (!ac) return;
+  const o = ac.createOscillator(), gn = ac.createGain(), t0 = ac.currentTime + delay;
+  o.type = type; o.frequency.setValueAtTime(f, t0); if (f2) o.frequency.exponentialRampToValueAtTime(f2, t0 + d);
+  gn.gain.setValueAtTime(v, t0); gn.gain.exponentialRampToValueAtTime(.0001, t0 + d);
+  o.connect(gn).connect(dest || ac.destination); o.start(t0); o.stop(t0 + d + .02);
+}
+const SFX = {
+  jump: () => beep(300, .14, "square", .05, 720),
+  crouch: () => beep(220, .06, "square", .03, 160),
+  land: () => beep(120, .05, "triangle", .05, 80),
+  die: () => { beep(500, .5, "square", .06, 60); beep(180, .6, "sawtooth", .04, 40, .1); },
+  clear: () => [523, 659, 784, 1046].forEach((f, i) => beep(f, .14, "square", .05, 0, i * .1)),
+  click: () => beep(880, .04, "square", .03),
+  rumble: () => beep(55 + Math.random() * 20, .25, "sawtooth", .025, 40),
+  win: () => [523, 659, 784, 659, 784, 1046, 1318, 1568].forEach((f, i) => beep(f, .2, "square", .06, 0, i * .12)),
+  pop: () => beep(200 + Math.random() * 600, .25, "triangle", .04, 60),
+};
+const MIDI = m => 440 * Math.pow(2, (m - 69) / 12);
+const BASS = [45, 41, 48, 43];                                       // Am F C G
+const LEAD = [[76, 74, 72, 74, 76, 76, 76, 0], [74, 72, 69, 72, 74, 74, 77, 0], [76, 79, 81, 79, 76, 74, 72, 74], [71, 74, 79, 74, 71, 0, 67, 0]];
+const music = { playing: false, step: 0, next: 0, bpm: 140 };
+function musicStart(bpm) { audio(); if (!ac) return; music.playing = true; music.step = 0; music.next = ac.currentTime + .1; music.bpm = bpm; }
+function musicStop() { music.playing = false; }
+function musicTick() {
+  if (!music.playing || !ac) return;
+  while (music.next < ac.currentTime + .2) {
+    const i = music.step, bar = (i >> 3) & 3, pos = i & 7, e = 30 / music.bpm, t = music.next - ac.currentTime;
+    beep(MIDI(BASS[bar] + (pos & 1 ? 12 : 0)), e * .9, "triangle", .14, 0, t, bus);
+    const n = LEAD[bar][pos]; if (n) beep(MIDI(n), e * .8, "square", .05, 0, t, bus);
+    if (pos % 2 === 0) beep(pos % 4 ? 4000 : 90, .03, pos % 4 ? "square" : "triangle", pos % 4 ? .008 : .12, 0, t, bus);
+    music.next += e; music.step = (music.step + 1) % 32;
+  }
+}
+function toggleMusic() { musicOn = !musicOn; localStorage.setItem("hallDashMusic", musicOn ? "on" : "off"); audio(); if (bus) bus.gain.setTargetAtTime(musicOn ? .25 : 0, ac.currentTime, .05); }
+
+// ---------------- game state ----------------
+let state = "title", stage = 1, unlocked = Math.min(5, +localStorage.getItem("hallDashStage") || 1), deaths = 0, totalTime = 0;
+let level, fallT, nextFall, exitCol, theme, player, collapseX, collapseSpeed, collapseStart, collapseMax, collapseAccel, collapseT = 0, stateT = 0, t = 0, camX = 0, shake = 0;
+let debris = [], fireworks = [], deathReason = "", countdown = 0, rumbleT = 0;
+let buttons = [], menuSel = 0;
+const keys = {}, held = { left: false, right: false, jump: false, crouch: false };
+const demo = new URLSearchParams(location.search).has("demo");
+
+function setState(s) { state = s; stateT = 0; buttons = []; menuSel = 0; }
+function startStage(s) {
+  stage = s; theme = THEMES[s - 1]; buildTiles(theme);
+  level = genLevel(s); exitCol = level.length - 8;
+  fallT = new Float32Array(level.length).fill(-1); nextFall = 0;
+  player = { x: 6 * TS, y: 15 * TS - 15, w: 6, h: 15, vx: 0, vy: 0, onGround: true, crouch: false, face: 1, anim: 0, coyote: 0, jumpBuf: 0 };
+  collapseX = -3 * TS;
+  // the wall starts slow and speeds up through the stage; each stage starts and tops out faster
+  collapseStart = 24 + s * 3; collapseMax = 50 + s * 5; collapseSpeed = collapseStart; collapseT = 0;
+  collapseAccel = (collapseMax - collapseStart) / (.75 * exitCol * TS / RUN); camX = 0; debris = []; countdown = 1.4;
+  setState("intro");
+}
+function stageCleared() {
+  SFX.clear(); musicStop();
+  if (stage >= STAGES) { localStorage.setItem("hallDashStage", 1); unlocked = 1; winGame(); return; }
+  unlocked = Math.max(unlocked, stage + 1); localStorage.setItem("hallDashStage", unlocked);
+  setState("clear");
+}
+function die(reason) { deathReason = reason; deaths++; SFX.die(); musicStop(); if (navigator.vibrate) navigator.vibrate(120); setState("dead"); }
+function winGame() { setState("win"); SFX.win(); fireworks = []; }
+
+// ---------------- physics ----------------
+function tileAt(c, r) {
+  if (c < 0) return EMPTY;
+  if (c >= level.length) return ROCK;
+  if (fallT[c] >= 0) return EMPTY;
+  if (r < 0) return level[c][0] === ROCK ? ROCK : EMPTY;
+  if (r >= ROWS) return EMPTY;
+  return level[c][r];
+}
+function hits(x, y, w, h) {
+  const c0 = Math.floor(x / TS), c1 = Math.floor((x + w - .001) / TS), r0 = Math.floor(y / TS), r1 = Math.floor((y + h - .001) / TS);
+  for (let c = c0; c <= c1; c++) for (let r = r0; r <= r1; r++) if (tileAt(c, r) !== EMPTY) return true;
+  return false;
+}
+const RUN = 78, CRAWL = 48, GRAV = 560, JUMP_V = -188;
+
+function updatePlay(dt) {
+  const p = player;
+  // collapse
+  if (countdown > 0) countdown -= dt;
+  else {
+    collapseT += dt;
+    collapseSpeed = Math.min(collapseMax, collapseStart + collapseAccel * collapseT);
+    // only if the runner gets far ahead does the wall surge, so it never drops out of view
+    collapseX += (collapseSpeed + Math.max(0, (p.x - collapseX) - 110) * .8) * dt;
+    while (nextFall < level.length && (nextFall + 1) * TS <= collapseX) {
+      fallT[nextFall] = t;
+      for (let k = 0; k < 5; k++) debris.push({ x: nextFall * TS + Math.random() * 8, y: 15 * TS + Math.random() * 20, vx: (Math.random() - .5) * 30, vy: -Math.random() * 60, c: Math.random() < .5 ? theme.floorA : theme.base });
+      nextFall++;
+    }
+    rumbleT -= dt; if (rumbleT <= 0) { SFX.rumble(); rumbleT = .35; }
+  }
+  // input
+  let dir = 0;
+  if (held.left || keys.ArrowLeft || keys.KeyA) dir -= 1;
+  if (held.right || keys.ArrowRight || keys.KeyD) dir += 1;
+  let wantCrouch = held.crouch || keys.ArrowDown || keys.KeyS;
+  let wantJump = held.jump || keys.ArrowUp || keys.KeyW || keys.Space;
+  if (demo) ({ dir, wantCrouch, wantJump } = autopilot());
+  if (wantJump && !p.jumpHeld) p.jumpBuf = .12;
+  p.jumpHeld = wantJump; p.jumpBuf -= dt;
+
+  if (wantCrouch && !p.crouch && p.onGround) { p.crouch = true; p.y += 8; p.h = 7; SFX.crouch(); }
+  if (p.crouch && !wantCrouch && !hits(p.x, p.y - 8, p.w, 15)) { p.crouch = false; p.y -= 8; p.h = 15; }
+
+  p.vx = dir * (p.crouch ? CRAWL : RUN);
+  if (dir) p.face = dir;
+  p.coyote = p.onGround ? .08 : p.coyote - dt;
+  if (p.jumpBuf > 0 && p.coyote > 0) {
+    if (p.crouch && !hits(p.x, p.y - 8, p.w, 15)) { p.crouch = false; p.y -= 8; p.h = 15; }
+    if (!p.crouch) { p.vy = JUMP_V; p.onGround = false; p.coyote = 0; p.jumpBuf = 0; SFX.jump(); }
+  }
+  if (!wantJump && p.vy < -60) p.vy = -60;                     // short hop when released early
+  p.vy = Math.min(p.vy + GRAV * dt, 300);
+
+  // move X
+  p.x += p.vx * dt;
+  if (hits(p.x, p.y, p.w, p.h)) {
+    if (p.vx > 0) p.x = Math.floor((p.x + p.w) / TS) * TS - p.w - .01;
+    else if (p.vx < 0) p.x = (Math.floor(p.x / TS) + 1) * TS + .01;
+  }
+  if (p.x < 0) p.x = 0;
+  // move Y
+  const wasGround = p.onGround;
+  p.y += p.vy * dt; p.onGround = false;
+  if (hits(p.x, p.y, p.w, p.h)) {
+    if (p.vy > 0) { p.y = Math.floor((p.y + p.h) / TS) * TS - p.h - .01; p.onGround = true; if (!wasGround && p.vy > 120) SFX.land(); }
+    else p.y = (Math.floor(p.y / TS) + 1) * TS + .01;
+    p.vy = 0;
+  }
+  p.anim += dt * (p.vx ? (p.crouch ? 6 : 10) : 0);
+
+  // camera
+  camX = Math.max(0, Math.min(level.length * TS - RW, p.x - RW * .38));
+  shake = Math.max(0, 1 - (p.x - collapseX) / 90);
+
+  // win / lose
+  if (p.x + p.w >= exitCol * TS + 3) return stageCleared();
+  if (p.x + p.w < collapseX + 2) return die("THE COLLAPSE CAUGHT YOU!");
+  if (p.y > RH + 16) return die("YOU FELL INTO THE VOID!");
+  totalTime += dt;
+}
+
+// simple look-ahead driver for ?demo
+function autopilot() {
+  const p = player, c = Math.floor((p.x + p.w + 4) / TS), feet = Math.floor((p.y + p.h + 1) / TS);
+  let wantJump = false, wantCrouch = false;
+  for (let k = 0; k <= 1; k++) {
+    const cc = c + k;
+    if (tileAt(cc, 13) === ROCK) wantCrouch = true;
+    if (!wantCrouch && (tileAt(cc, 14) === CRATE || tileAt(cc, 13) === CRATE && feet >= 15 || tileAt(cc + 1, feet) === EMPTY && p.onGround)) wantJump = true;
+  }
+  if (p.crouch && tileAt(Math.floor(p.x / TS), 13) === ROCK) wantCrouch = true;
+  return { dir: 1, wantCrouch, wantJump };
+}
+
+// ---------------- rendering ----------------
+function lerpColor(a, b, k) {
+  const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
+  const ch = s => Math.round(((pa >> s) & 255) * (1 - k) + ((pb >> s) & 255) * k);
+  return `rgb(${ch(16)},${ch(8)},${ch(0)})`;
+}
+function drawBackground(th, scroll) {
+  // wall, ceiling strip and chair rail
+  g.fillStyle = th.wall; g.fillRect(0, 0, RW, 120);
+  g.fillStyle = th.ceil; g.fillRect(0, 0, RW, 10);
+  g.fillStyle = th.ceil2; for (let x = -((scroll * .3) % 16); x < RW; x += 16) g.fillRect(Math.round(x), 0, 1, 10);
+  g.fillRect(0, 10, RW, 1);
+  g.fillStyle = th.trim; g.fillRect(0, 60, RW, 3);
+  // far layer: windows, bulletin boards, banners, clocks
+  const fs = scroll * .3, U = 96;
+  for (let k = Math.floor(fs / U) - 1; k * U - fs < RW; k++) {
+    const x = Math.round(k * U - fs), kind = ((k % 3) + 3) % 3;
+    if (kind === 0) {
+      g.fillStyle = th.trim; g.fillRect(x + 6, 16, 34, 30); g.fillStyle = th.sky; g.fillRect(x + 8, 18, 30, 26);
+      g.fillStyle = th.trim; g.fillRect(x + 22, 18, 2, 26); g.fillRect(x + 8, 30, 30, 2);
+    } else if (kind === 1) {
+      g.fillStyle = "#7a4a24"; g.fillRect(x + 6, 18, 36, 26); g.fillStyle = "#c8955a"; g.fillRect(x + 8, 20, 32, 22);
+      ["#ffffff", "#f9e79f", "#aed6f1", "#f5b7b1"].forEach((c, i) => { g.fillStyle = c; g.fillRect(x + 10 + i * 7, 22 + (i % 2) * 6, 5, 7); });
+    } else {
+      g.fillStyle = th.trim; g.fillRect(x + 4, 20, 46, 11);
+      text("GO TEAM!", x + 27, 23, 1, "#fff", "center", null);
+    }
+    // clock
+    g.fillStyle = "#222"; g.fillRect(x + 61, 19, 11, 11); g.fillStyle = "#fff"; g.fillRect(x + 62, 20, 9, 9);
+    g.fillStyle = "#222"; g.fillRect(x + 66, 21, 1, 4); g.fillRect(x + 66, 24, 3, 1);
+    // pennant
+    g.fillStyle = k % 2 ? th.trim : "#f1c40f";
+    for (let r = 0; r < 5; r++) g.fillRect(x + 80, 36 + r, 10 - r * 2, 1);
+  }
+  // near layer: a row of lockers and a classroom door
+  const ns = scroll * .6, NU = 104;
+  for (let k = Math.floor(ns / NU) - 1; k * NU - ns < RW; k++) {
+    const x0 = Math.round(k * NU - ns);
+    for (let i = 0; i < 8; i++) drawLocker(x0 + i * 10, th, k * 8 + i);
+    drawDoor(x0 + 82, th, k);
+  }
+  // darkness under the floor (seen through holes)
+  g.fillStyle = "#0c0a10"; g.fillRect(0, 120, RW, RH - 120);
+}
+function drawLocker(x, th, n) {
+  if (th.shelves) {                       // the library has bookshelves instead of lockers
+    g.fillStyle = th.locker2; g.fillRect(x, 70, 10, 50);
+    for (let r = 0; r < 4; r++) {
+      for (let b = 0; b < 4; b++) { g.fillStyle = BOOKC[(n * 7 + r * 3 + b) % BOOKC.length]; g.fillRect(x + 1 + b * 2, 72 + r * 12 + (b % 2), 2, 10 - (b % 2)); }
+      g.fillStyle = th.locker; g.fillRect(x, 82 + r * 12, 10, 2);
+    }
+    return;
+  }
+  g.fillStyle = th.locker2; g.fillRect(x, 68, 10, 52);
+  g.fillStyle = th.locker; g.fillRect(x + 1, 69, 8, 50);
+  g.fillStyle = th.locker2; for (let v = 0; v < 3; v++) g.fillRect(x + 2, 72 + v * 2, 6, 1);
+  g.fillRect(x + 7, 92, 1, 5);
+  g.fillStyle = "rgba(255,255,255,.18)"; g.fillRect(x + 1, 69, 1, 50);
+}
+function drawDoor(x, th, k) {
+  g.fillStyle = th.trim; g.fillRect(x - 1, 74, 22, 46);
+  g.fillStyle = th.door; g.fillRect(x + 1, 76, 18, 44);
+  g.fillStyle = "#bfe3f2"; g.fillRect(x + 4, 80, 8, 12); g.fillStyle = "rgba(255,255,255,.5)"; g.fillRect(x + 5, 81, 2, 4);
+  g.fillStyle = "#e5c07b"; g.fillRect(x + 15, 98, 2, 2);
+  g.fillStyle = "#fff"; g.fillRect(x + 2, 66, 16, 7);
+  text(String(th.roomBase + (((k % 30) + 30) % 30) + 1), x + 10, 67, 1, "#222", "center", null);
+}
+function drawLevel() {
+  const c0 = Math.floor(camX / TS) - 1, c1 = c0 + Math.ceil(RW / TS) + 2;
+  // the void left behind
+  const vx = Math.round(collapseX - camX);
+  if (vx > 0) {
+    g.fillStyle = "#000"; g.fillRect(0, 0, vx, RH);
+    for (let y = 0; y < RH; y += 2) { const w = 2 + ((hash(y, Math.floor(t * 12)) * 6) | 0); g.fillStyle = y % 4 ? "#3b0d0d" : "#ac3232"; g.fillRect(vx - w, y, w, 2); }
+  }
+  for (let c = c0; c <= c1; c++) {
+    if (c < 0 || c >= level.length) continue;
+    let ox = 0, oy = 0;
+    if (fallT[c] >= 0) { const dtf = t - fallT[c]; oy = 160 * dtf * dtf + 6 * dtf; ox = Math.sin(c * 7.1) * dtf * 6; if (oy > RH) continue; }
+    else if ((c - 3) * TS < collapseX && countdown <= 0) { ox = (Math.random() - .5) * 2; oy = (Math.random() - .5) * 2; }
+    const col = level[c], X = Math.round(c * TS - camX + ox);
+    for (let r = 0; r < ROWS; r++) {
+      const v = col[r]; if (!v) continue;
+      const Y = Math.round(r * TS + oy);
+      let tile = TILES.dirt;
+      if (v === GROUND) tile = (r === 0 || !col[r - 1] || col[r - 1] === CRATE) ? TILES.top : TILES.dirt;
+      else if (v === CRATE) tile = TILES.crate;
+      else if (v === ROCK) tile = col[r + 1] === ROCK ? TILES.rock : TILES.rockEdge;
+      g.drawImage(tile, X, Y);
+    }
+  }
+  // exit door
+  const ex = Math.round(exitCol * TS - camX), ey = 15 * TS;
+  g.fillStyle = "#3a2410"; g.fillRect(ex - 2, ey - 22, 14, 22);
+  g.fillStyle = Math.floor(t * 6) % 2 ? "#fbf236" : "#ffe680"; g.fillRect(ex, ey - 20, 10, 20);
+  g.fillStyle = "#fff"; g.fillRect(ex + 2, ey - 18, 6, 16);
+  g.fillStyle = "#8a6f30"; g.fillRect(ex + 14, ey - 34, 1, 34);
+  g.fillStyle = "#e74c3c"; g.fillRect(ex + 15, ey - 34 + (Math.floor(t * 4) % 2), 8, 5);
+  text("EXIT", ex + 5, ey - 30, 1, "#fbf236", "center");
+  // debris
+  for (const d of debris) { g.fillStyle = d.c; g.fillRect(Math.round(d.x - camX), Math.round(d.y), 2, 2); }
+}
+function drawPlayer() {
+  const p = player;
+  const pose = p.crouch ? "crouch" : !p.onGround ? "jump" : p.vx ? "run" : "stand";
+  const frame = Math.floor(p.anim) % 2;
+  const sx = Math.round(p.x - 1 - camX), sy = Math.round(p.y - (p.crouch ? 8 : 1));
+  drawAvatar(g, sx, sy, avatar, pose, frame, p.face);
+}
+function drawHUD() {
+  text(`STAGE ${stage}/${STAGES}`, 4, 4, 1, "#fff");
+  text(theme.name, 4, 11, 1, "#fbf236");
+  // progress bar: you vs. the collapse
+  const bw = 64, bx = RW - bw - 16, by = 5, total = exitCol * TS;
+  g.fillStyle = "#000"; g.fillRect(bx - 1, by - 1, bw + 2, 6);
+  g.fillStyle = "#333"; g.fillRect(bx, by, bw, 4);
+  g.fillStyle = "#ac3232"; g.fillRect(bx, by, Math.max(0, Math.min(bw, collapseX / total * bw)), 4);
+  g.fillStyle = SHIRTS[avatar.shirt].col; g.fillRect(bx + Math.min(bw - 2, player.x / total * bw), by - 1, 2, 6);
+  g.fillStyle = "#fbf236"; g.fillRect(bx + bw - 1, by - 2, 2, 8);
+  text(musicOn ? "M:ON" : "M:OFF", RW - 16, 13, 1, "#aaa", "right");
+  if (countdown > 0) text(countdown > .5 ? "READY..." : "RUN!", RW / 2, 50, 2, "#fbf236", "center");
+  if (shake > .6 && Math.floor(t * 4) % 2) text("RUN FASTER!", RW / 2, 30, 1, "#ff5a3a", "center");
+}
+
+// ---------------- menus ----------------
+function button(label, x, y, w, h, act, col = "#3a6fd8") {
+  const sel = buttons.length === menuSel;
+  buttons.push({ x, y, w, h, act });
+  g.fillStyle = "#000"; g.fillRect(x + 2, y + 2, w, h);
+  g.fillStyle = col; g.fillRect(x, y, w, h);
+  g.fillStyle = "rgba(255,255,255,.35)"; g.fillRect(x, y, w, 1); g.fillRect(x, y, 1, h);
+  g.fillStyle = "rgba(0,0,0,.35)"; g.fillRect(x, y + h - 1, w, 1); g.fillRect(x + w - 1, y, 1, h);
+  if (sel) { g.fillStyle = "#fbf236"; g.fillRect(x - 2, y - 2, w + 4, 1); g.fillRect(x - 2, y + h + 1, w + 4, 1); g.fillRect(x - 2, y - 2, 1, h + 4); g.fillRect(x + w + 1, y - 2, 1, h + 4); }
+  text(label, x + w / 2, y + Math.floor((h - 5) / 2), 1, "#fff", "center");
+}
+function panel(x, y, w, h) { g.fillStyle = "rgba(0,0,0,.72)"; g.fillRect(x, y, w, h); g.fillStyle = "#fbf236"; g.fillRect(x, y, w, 1); g.fillRect(x, y + h - 1, w, 1); g.fillRect(x, y, 1, h); g.fillRect(x + w - 1, y, 1, h); }
+
+function drawTitle() {
+  drawBackground(THEMES[0], t * 30);
+  for (let x = 0; x < RW; x += 4) { g.fillStyle = (x / 4 + Math.floor(t * 7.5)) % 2 ? THEMES[0].floorA : THEMES[0].floorB; g.fillRect(x, 120, 4, 4); g.fillStyle = (x / 4 + Math.floor(t * 7.5)) % 2 ? THEMES[0].floorB : THEMES[0].floorA; g.fillRect(x, 124, 4, 4); }
+  g.fillStyle = THEMES[0].base; g.fillRect(0, 128, RW, RH - 128);
+  // running hero with the collapse chasing
+  const hx = RW / 2 - 4 + Math.sin(t * 1.3) * 20;
+  drawAvatar(g, hx, 104, avatar, "run", Math.floor(t * 10) % 2, 1);
+  g.fillStyle = "#000"; g.fillRect(0, 0, 18 + Math.sin(t) * 6, RH);
+  for (let y = 0; y < RH; y += 2) { g.fillStyle = y % 4 ? "#3b0d0d" : "#ac3232"; g.fillRect(18 + Math.sin(t) * 6, y, 2 + ((hash(y, Math.floor(t * 12)) * 5) | 0), 2); }
+  text("HALL", RW / 2, 14, 3, "#fbf236", "center", "#8a3e10");
+  text("DASH", RW / 2, 34, 3, "#ff7a3a", "center", "#5a1a08");
+  text("ESCAPE THE COLLAPSING SCHOOL!", RW / 2, 54, 1, "#fff", "center");
+  const bw = 78, bx = RW / 2 - bw / 2;
+  button(unlocked > 1 ? `CONTINUE ${unlocked}` : "PLAY", bx, 63, bw, 11, () => startStage(unlocked), "#2e9e44");
+  if (unlocked > 1) button("NEW GAME", bx, 77, bw, 11, () => { deaths = 0; totalTime = 0; startStage(1); });
+  button("AVATAR", bx, unlocked > 1 ? 91 : 77, bw, 11, () => setState("avatar"), "#9b59b6");
+}
+
+const AV_ROWS = [["SKIN", "skin"], ["HAIR", "hair"], ["HAIR COLOR", "hairColor"], ["JACKET", "jacket"], ["SHIRT", "shirt"], ["PANTS", "pants"], ["SHOES", "shoes"], ["EXTRA", "extra"]];
+function cycleAv(key, d) { const n = AV_KEYS[key].length; avatar[key] = (avatar[key] + d + n) % n; saveAvatar(); }
+function randomAv() { for (const k in AV_KEYS) avatar[k] = Math.random() * AV_KEYS[k].length | 0; saveAvatar(); }
+function drawAvatarScreen() {
+  drawBackground(THEMES[2], t * 10);
+  g.fillStyle = "rgba(0,0,0,.35)"; g.fillRect(0, 0, RW, RH);
+  text("CUSTOMIZE YOUR RUNNER", RW / 2, 3, 1, "#fbf236", "center");
+  panel(6, 12, 72, 128);
+  drawAvatar(g, 22, 30, avatar, Math.floor(t) % 3 === 2 ? "stand" : "run", Math.floor(t * 6) % 2, 1, 5);
+  g.fillStyle = "rgba(0,0,0,.4)"; g.fillRect(22, 110, 40, 3);
+  const x0 = 86, w = RW - x0 - 6;
+  panel(x0 - 4, 12, w + 8, 128);
+  AV_ROWS.forEach(([label, key], i) => {
+    const item = AV_KEYS[key][avatar[key]], y = 16 + i * 13, bx = x0 + 44, vw = w - 44, cx = bx + vw / 2;
+    text(label, x0, y + 2, 1, "#fbf236");
+    button("<", bx, y, 10, 9, () => cycleAv(key, -1));
+    button(">", bx + vw - 10, y, 10, 9, () => cycleAv(key, 1));
+    if (item.col) {
+      const tw = item.name.length * 4 - 1;
+      g.fillStyle = "#000"; g.fillRect(Math.round(cx - tw / 2 - 8), y + 1, 6, 7); g.fillStyle = item.col; g.fillRect(Math.round(cx - tw / 2 - 7), y + 2, 4, 5);
+    }
+    text(item.name, cx, y + 2, 1, "#fff", "center");
+  });
+  button("RANDOM", x0, 124, 44, 11, randomAv, "#e67e22");
+  button("DONE", x0 + w - 44, 124, 44, 11, () => setState("title"), "#2e9e44");
+}
+
+function drawOverlayScreen(title, lines, col = "#fbf236") {
+  const top = Math.max(2, Math.floor((H - 88) / 2));
+  panel(RW / 2 - 90, top, 180, 88);
+  text(title, RW / 2, top + 8, 2, col, "center");
+  lines.forEach((l, i) => text(l, RW / 2, top + 26 + i * 9, 1, "#fff", "center"));
+  return top;
+}
+
+function drawWin() {
+  g.fillStyle = "#05030f"; g.fillRect(0, 0, RW, RH);
+  for (let i = 0; i < 50; i++) { g.fillStyle = "#fff"; if (hash(i, Math.floor(t * 2)) < .9) g.fillRect((hash(i, 1) * RW) | 0, (hash(i, 2) * RH) | 0, 1, 1); }
+  if (Math.random() < .06) {
+    const x = 20 + Math.random() * (RW - 40), y = 15 + Math.random() * 50, c = ["#fbf236", "#e74c3c", "#2ecc71", "#3498db", "#9b59b6", "#ff7a3a", "#ffffff"][Math.random() * 7 | 0];
+    for (let k = 0; k < 28; k++) { const a = k / 28 * Math.PI * 2, s = 30 + Math.random() * 30; fireworks.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 1.2, c }); }
+    SFX.pop();
+  }
+  for (const f of fireworks) { g.fillStyle = f.c; g.globalAlpha = Math.max(0, f.life); g.fillRect(Math.round(f.x), Math.round(f.y), 2, 2); }
+  g.globalAlpha = 1;
+  const bob = Math.round(Math.sin(t * 3) * 2);
+  const rainbow = ["#fbf236", "#ff7a3a", "#e74c3c", "#9b59b6", "#3498db", "#2ecc71"][Math.floor(t * 6) % 6];
+  text("YOU", RW / 2, 26 + bob, 4, "#fbf236", "center", "#8a3e10");
+  text("ESCAPED!", RW / 2, 58 - bob, 4, rainbow, "center", "#000");
+  drawAvatar(g, RW / 2 - 8, 88 - Math.abs(Math.round(Math.sin(t * 6) * 6)), avatar, "jump", 0, 1, 2);
+  text(`ALL ${STAGES} STAGES ESCAPED!  DEATHS: ${deaths}`, RW / 2, 124, 1, "#fff", "center");
+  if (stateT > 2.5) { button("PLAY AGAIN", RW / 2 - 66, 131, 62, 10, () => { deaths = 0; totalTime = 0; startStage(1); }, "#2e9e44"); button("TITLE", RW / 2 + 4, 131, 62, 10, () => setState("title")); }
+}
+
+// ---------------- touch controls (full-resolution overlay) ----------------
+let touchUI = matchMedia("(pointer: coarse)").matches;
+const ptrs = new Map();
+function pads() {
+  const r = Math.max(30, Math.min(52, VH * .1)), y = VH - r - 18;
+  return { left: { x: r + 18, y, r }, right: { x: r * 3 + 30, y, r }, crouch: { x: VW - r * 3 - 30, y, r }, jump: { x: VW - r - 18, y: y - 8, r: r * 1.12 }, pause: { x: VW - 30, y: 30, r: 20 } };
+}
+function drawPads() {
+  u.clearRect(0, 0, VW, VH);
+  if (state !== "play") return;
+  const P = pads();
+  // pause (always)
+  u.fillStyle = "rgba(0,0,0,.45)"; u.fillRect(P.pause.x - 18, P.pause.y - 18, 36, 36);
+  u.fillStyle = "#fff"; u.fillRect(P.pause.x - 8, P.pause.y - 10, 6, 20); u.fillRect(P.pause.x + 2, P.pause.y - 10, 6, 20);
+  if (!touchUI) return;
+  const icons = { left: "◀", right: "▶", crouch: "▼", jump: "▲" };
+  for (const k of ["left", "right", "crouch", "jump"]) {
+    const b = P[k], on = held[k];
+    u.fillStyle = on ? "rgba(251,242,54,.55)" : "rgba(255,255,255,.18)";
+    u.fillRect(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2);
+    u.strokeStyle = on ? "#fbf236" : "rgba(255,255,255,.6)"; u.lineWidth = 3; u.strokeRect(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2);
+    u.fillStyle = "#fff"; u.font = `900 ${Math.round(b.r * .8)}px monospace`; u.textAlign = "center"; u.textBaseline = "middle";
+    u.fillText(icons[k], b.x, b.y + 2);
+    u.font = `700 ${Math.round(b.r * .28)}px monospace`; u.fillText(k === "jump" ? "JUMP" : k === "crouch" ? "DUCK" : "", b.x, b.y + b.r * .7);
+  }
+}
+function padAt(x, y) {
+  const P = pads();
+  for (const k of ["left", "right", "crouch", "jump"]) { const b = P[k]; if (Math.abs(x - b.x) < b.r * 1.15 && Math.abs(y - b.y) < b.r * 1.15) return k; }
+  return null;
+}
+function refreshHeld() { for (const k of ["left", "right", "crouch", "jump"]) held[k] = false; for (const p of ptrs.values()) if (p.pad) held[p.pad] = true; }
+
+function pressMenu(lx, ly) {
+  for (const b of buttons) if (lx >= b.x - 2 && lx <= b.x + b.w + 2 && ly >= b.y - 2 && ly <= b.y + b.h + 2) { SFX.click(); b.act(); return true; }
+  return false;
+}
+ui.addEventListener("pointerdown", e => {
+  e.preventDefault(); audio();
+  if (e.pointerType === "touch") touchUI = true;
+  const lx = e.clientX * RW / VW, ly = e.clientY * H / VH;
+  if (state === "play") {
+    const P = pads();
+    if (Math.abs(e.clientX - P.pause.x) < 26 && Math.abs(e.clientY - P.pause.y) < 26) { pause(); return; }
+    if (touchUI) { ptrs.set(e.pointerId, { pad: padAt(e.clientX, e.clientY) }); refreshHeld(); }
+    return;
+  }
+  pressMenu(lx, ly);
+});
+ui.addEventListener("pointermove", e => {
+  const p = ptrs.get(e.pointerId); if (!p) return;
+  p.pad = padAt(e.clientX, e.clientY); refreshHeld();          // slide thumb between pads
+});
+const endPtr = e => { ptrs.delete(e.pointerId); refreshHeld(); };
+addEventListener("pointerup", endPtr); addEventListener("pointercancel", endPtr);
+
+function pause() { if (state === "play") { musicStop(); setState("pause"); } }
+function resumePlay() { setState("play"); musicStart(126 + stage * 4); }
+addEventListener("keydown", e => {
+  keys[e.code] = true; audio();
+  if (e.code.startsWith("Arrow") || e.code === "Space") e.preventDefault();
+  if (e.code.startsWith("Key") || e.code.startsWith("Arrow")) touchUI = false;
+  if (e.code === "KeyM") toggleMusic();
+  if ((e.code === "KeyP" || e.code === "Escape") && state === "play") return pause();
+  if (state !== "play" && buttons.length) {
+    if (e.code === "ArrowDown" || e.code === "ArrowRight" || e.code === "Tab") { menuSel = (menuSel + 1) % buttons.length; e.preventDefault(); }
+    if (e.code === "ArrowUp" || e.code === "ArrowLeft") menuSel = (menuSel + buttons.length - 1) % buttons.length;
+    if (e.code === "Enter" || e.code === "Space") { SFX.click(); buttons[menuSel]?.act(); }
+  }
+});
+addEventListener("keyup", e => { keys[e.code] = false; });
+addEventListener("blur", () => { for (const k in keys) keys[k] = false; ptrs.clear(); refreshHeld(); pause(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); });
+window.onAndroidBack = () => {
+  if (state === "play") { pause(); return true; }
+  if (state === "pause") { resumePlay(); return true; }
+  if (state !== "title") { musicStop(); setState("title"); return true; }
+  return false;
+};
+
+// ---------------- main loop ----------------
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(.05, (now - last) / 1000); last = now; t += dt; stateT += dt;
+  for (const d of debris) { d.vy += 300 * dt; d.x += d.vx * dt; d.y += d.vy * dt; }
+  debris = debris.filter(d => d.y < RH + 10);
+  for (const f of fireworks) { f.vy += 40 * dt; f.x += f.vx * dt; f.y += f.vy * dt; f.life -= dt * .8; }
+  fireworks = fireworks.filter(f => f.life > 0);
+  musicTick();
+  buttons = [];
+  const wantH = ["intro", "play", "dead", "pause", "clear"].includes(state) ? ZOOM_H : RH;
+  if (wantH !== H) { H = wantH; resize(); }
+
+  if (state === "title") drawTitle();
+  else if (state === "avatar") drawAvatarScreen();
+  else if (state === "win") drawWin();
+  else {
+    if (state === "play") updatePlay(dt);
+    if (state === "intro" && stateT > 1.8) { setState("play"); musicStart(126 + stage * 4); }
+    if (state === "clear" && stateT > 2) startStage(stage + 1);
+    const sh = state === "play" ? shake : 0;
+    g.save(); g.translate(Math.round((Math.random() - .5) * sh * 3), Math.round((Math.random() - .5) * sh * 3) - (RH - H));
+    drawBackground(theme, camX); drawLevel(); drawPlayer();
+    g.restore();
+    drawHUD();
+    if (state === "intro") drawOverlayScreen(`STAGE ${stage}`, [theme.name, "", "RUN RIGHT! JUMP BOOK PILES AND HOLES.", "DUCK UNDER THE FALLEN CEILING.", "DON'T LET THE COLLAPSE CATCH YOU!"]);
+    if (state === "clear") drawOverlayScreen("STAGE CLEAR!", [`STAGE ${stage} OF ${STAGES} ESCAPED`, "", "GET READY FOR", THEMES[stage].name]);
+    if (state === "dead") {
+      const top = drawOverlayScreen("GAME OVER", [deathReason, "", `DEATHS SO FAR: ${deaths}`], "#ff5a3a");
+      button("RETRY STAGE", RW / 2 - 70, top + 68, 66, 11, () => startStage(stage), "#2e9e44");
+      button("TITLE", RW / 2 + 4, top + 68, 66, 11, () => setState("title"));
+    }
+    if (state === "pause") {
+      const top = drawOverlayScreen("PAUSED", [`STAGE ${stage}: ${theme.name}`, "", "M = MUSIC ON/OFF"]);
+      button("RESUME", RW / 2 - 70, top + 68, 66, 11, resumePlay, "#2e9e44");
+      button("QUIT", RW / 2 + 4, top + 68, 66, 11, () => setState("title"), "#c0392b");
+    }
+  }
+  if (menuSel >= buttons.length) menuSel = 0;
+  drawPads();
+  if (VH > VW) { g.fillStyle = "rgba(0,0,0,.8)"; g.fillRect(0, H / 2 - 10, RW, 20); text("TURN YOUR PHONE SIDEWAYS", RW / 2, H / 2 - 2, 1, "#fbf236", "center"); }
+  requestAnimationFrame(frame);
+}
+theme = THEMES[0]; buildTiles(theme);
+if (demo) startStage(+new URLSearchParams(location.search).get("stage") || 1);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

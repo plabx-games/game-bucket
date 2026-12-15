@@ -1,0 +1,558 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lumi's Night Garden</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0618;color:#e9e4ff;font-family:system-ui,sans-serif}
+  body{display:flex;align-items:center;justify-content:center}
+  #wrap{position:relative}
+  canvas{display:block;border-radius:14px;box-shadow:0 0 40px #3b1f7a88;touch-action:none}
+  #hud{display:flex;justify-content:space-between;gap:18px;padding:6px 4px;font-weight:600;letter-spacing:.06em;font-size:14px}
+  #hud b{color:#d8ff7a}
+  #lives{color:#d8ff7a;letter-spacing:.2em}
+  #overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;background:#0b0618d9;border-radius:14px;padding:20px;cursor:pointer}
+  #overlay h1{margin:0 0 .4em;font-size:2.2rem;color:#d8ff7a;text-shadow:0 0 16px #b6ff3a}
+  #overlay p{margin:.35em 0;opacity:.9;line-height:1.45}
+  .hidden{display:none!important}
+  kbd{background:#2a1d4d;padding:1px 6px;border-radius:4px;font-family:inherit}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="hud">
+    <span>SCORE <b id="score">0</b></span>
+    <span>LEVEL <b id="level">1</b></span>
+    <span>BEST <b id="best">0</b></span>
+    <span id="lives"></span>
+  </div>
+  <canvas id="c"></canvas>
+  <div id="overlay">
+    <h1>Lumi's Night Garden</h1>
+    <p>Guide Lumi the firefly through the hedge maze.<br>Collect every light seed and dodge the Gloomers.</p>
+    <p>Grab a glowing sun orb and the Gloomers turn pale and flee.<br>Catch them while they're pale for bonus points!</p>
+    <p><kbd>← ↑ → ↓</kbd> or <kbd>WASD</kbd> to move · <kbd>P</kbd> to pause</p>
+    <p id="msg"><b>Press Enter or click to start</b></p>
+  </div>
+</div>
+
+<script>
+// ---------- Maze (left half; mirrored to make the full board) ----------
+const LEFT = [
+  "##########",
+  "#o.......#",
+  "#.##.###.#",
+  "#.........",
+  "#.##.#.###",
+  "#....#....",
+  "####.###.#",
+  "####.     ",
+  "####. ###-",
+  "    . #GGG",
+  "####. ####",
+  "####.     ",
+  "####.#.###",
+  "#........#",
+  "#.##.###.#",
+  "#o.#......",
+  "##.#.#.###",
+  "#....#...#",
+  "#.######.#",
+  "#.........",
+  "##########",
+];
+const MAP = LEFT.map(r => r + [...r.slice(0, 9)].reverse().join(''));
+const COLS = 19, ROWS = 21, T = 28, W = COLS * T, H = ROWS * T;
+const DIRS = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };
+const OPP = { left: 'right', right: 'left', up: 'down', down: 'up' };
+
+// ---------- Canvas ----------
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const DPR = window.devicePixelRatio || 1;
+cv.width = W * DPR; cv.height = H * DPR; cv.style.width = W + 'px'; cv.style.height = H + 'px';
+ctx.scale(DPR, DPR);
+const mz = document.createElement('canvas');
+
+// ---------- State ----------
+let grid, seedsLeft, score = 0, level = 1, lives = 3, nextLife = 10000;
+let best = +localStorage.getItem('lumiBest') || 0;
+let player, enemies, state = 'title', timer = 0, frightT = 0, chain = 0;
+let mode = 'scatter', modeT = 0, elapsed = 0, t = 0;
+let particles = [], popups = [];
+
+const $ = id => document.getElementById(id);
+function hud() {
+  $('score').textContent = score; $('level').textContent = level;
+  $('best').textContent = best; $('lives').textContent = '✦'.repeat(Math.max(0, lives));
+}
+
+// ---------- Sound ----------
+let ac = null, seedToggle = false;
+function beep(f, d = .06, type = 'triangle', v = .05, slide = 0) {
+  if (!ac) return;
+  const o = ac.createOscillator(), g = ac.createGain(), now = ac.currentTime;
+  o.type = type; o.frequency.setValueAtTime(f, now);
+  if (slide) o.frequency.exponentialRampToValueAtTime(slide, now + d);
+  g.gain.setValueAtTime(v, now); g.gain.exponentialRampToValueAtTime(.0001, now + d);
+  o.connect(g).connect(ac.destination); o.start(now); o.stop(now + d);
+}
+const sfx = {
+  seed() { seedToggle = !seedToggle; beep(seedToggle ? 880 : 1046, .05, 'triangle', .035); },
+  orb() { beep(260, .45, 'sine', .08, 1040); },
+  eat() { beep(420, .28, 'square', .045, 1700); },
+  die() { beep(900, 1.3, 'sawtooth', .05, 60); },
+  clear() { [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => beep(f, .18, 'triangle', .06), i * 120)); },
+  life() { [784, 1046, 1318].forEach((f, i) => setTimeout(() => beep(f, .12, 'sine', .06), i * 90)); },
+};
+
+// ---------- Grid helpers ----------
+function cell(x, y) { if (y < 0 || y >= ROWS) return '#'; return grid[y][(x + COLS) % COLS]; }
+function playerCan(x, y) { const c = cell(x, y); return c !== '#' && c !== '-' && c !== 'G'; }
+function enemyCan(e, x, y) {
+  const c = cell(x, y);
+  if (c === '#') return false;
+  if (c === '-' || c === 'G') return e.state === 'eaten' || e.exiting;
+  return true;
+}
+function pos(e) {
+  if (!e.dir || !e.prog) return [e.tx, e.ty];
+  const [dx, dy] = DIRS[e.dir]; return [e.tx + dx * e.prog, e.ty + dy * e.prog];
+}
+function flip(e, nd) {
+  if (!e.dir) return;
+  const [dx, dy] = DIRS[e.dir];
+  if (e.prog > 0) { e.tx = (e.tx + dx + COLS) % COLS; e.ty += dy; e.prog = 1 - e.prog; }
+  e.dir = nd;
+}
+function step(e, dt, decide, arrive) {
+  let d = e.speed * dt, guard = 0;
+  while (d > 0 && guard++ < 6) {
+    if (e.prog === 0) { decide(e); if (!e.dir) return; }
+    const need = 1 - e.prog;
+    if (d < need) { e.prog += d; return; }
+    d -= need;
+    const [dx, dy] = DIRS[e.dir];
+    e.tx = (e.tx + dx + COLS) % COLS; e.ty += dy; e.prog = 0;
+    arrive(e);
+    if (state !== 'play') return;
+  }
+}
+
+// ---------- Setup ----------
+function newLevelGrid() {
+  grid = MAP.map(r => r.split(''));
+  grid[15][9] = ' ';
+  seedsLeft = 0;
+  for (const r of grid) for (const c of r) if (c === '.' || c === 'o') seedsLeft++;
+  drawMaze();
+}
+function resetActors() {
+  player = { tx: 9, ty: 15, prog: 0, dir: null, next: null, speed: 0, face: 'left' };
+  const colors = ['#ff4d6d', '#c77dff', '#ffa23a', '#3ad7ff'];
+  const corners = [[COLS - 2, -2], [1, -2], [0, ROWS + 1], [COLS - 1, ROWS + 1]];
+  const starts = [[9, 7], [8, 9], [9, 9], [10, 9]];
+  const k = Math.max(.35, 1 - (level - 1) * .15);
+  const rel = [0, 2.5, 6, 10].map(x => x * k);
+  enemies = starts.map((s, i) => ({
+    kind: i, tx: s[0], ty: s[1], prog: 0, dir: i === 0 ? 'left' : null,
+    state: i === 0 ? 'normal' : 'house', exiting: false, fr: false,
+    color: colors[i], corner: corners[i], release: rel[i], speed: 0,
+  }));
+  elapsed = 0; mode = 'scatter'; modeT = 0; frightT = 0; particles = []; popups = [];
+}
+function start() {
+  if (!ac) { try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (_) {} }
+  if (ac && ac.state === 'suspended') ac.resume();
+  score = 0; level = 1; lives = 3; nextLife = 10000;
+  newLevelGrid(); resetActors(); hud();
+  $('overlay').classList.add('hidden');
+  state = 'ready'; timer = 1.8;
+}
+function gameOver() {
+  if (demo) { start(); return; }
+  state = 'over';
+  $('overlay').querySelector('h1').textContent = 'The night is over';
+  $('msg').innerHTML = `Final score <b>${score}</b><br><br><b>Press Enter or click to play again</b>`;
+  $('overlay').classList.remove('hidden');
+}
+function addScore(n) {
+  score += n;
+  if (score >= nextLife) { lives++; nextLife += 10000; sfx.life(); }
+  if (score > best) { best = score; localStorage.setItem('lumiBest', best); }
+  hud();
+}
+
+// ---------- AI ----------
+function decidePlayer(p) {
+  if (p.next) { const [dx, dy] = DIRS[p.next]; if (playerCan(p.tx + dx, p.ty + dy)) { p.dir = p.next; return; } }
+  if (p.dir) { const [dx, dy] = DIRS[p.dir]; if (!playerCan(p.tx + dx, p.ty + dy)) p.dir = null; }
+}
+function arrivePlayer(p) {
+  const c = grid[p.ty][p.tx];
+  if (c === '.') { grid[p.ty][p.tx] = ' '; seedsLeft--; addScore(10); sfx.seed(); }
+  else if (c === 'o') { grid[p.ty][p.tx] = ' '; seedsLeft--; addScore(50); frighten(); }
+  if (seedsLeft <= 0) { state = 'clear'; timer = 2.2; sfx.clear(); }
+}
+function target(e) {
+  const p = player;
+  if (e.state === 'eaten') return [9, 7];
+  if (mode === 'scatter') return e.corner;
+  switch (e.kind) {
+    case 0: return [p.tx, p.ty];                                   // Ember: hunts directly
+    case 1: { const [dx, dy] = DIRS[p.dir || p.face]; return [p.tx + dx * 4, p.ty + dy * 4]; } // Haze: cuts you off
+    case 2: return Math.hypot(e.tx - p.tx, e.ty - p.ty) > 7 ? [p.tx, p.ty] : e.corner; // Drift: shy
+    default: return Math.random() < .35 ? [Math.random() * COLS | 0, Math.random() * ROWS | 0] : [p.tx, p.ty]; // Murk: erratic
+  }
+}
+function decideEnemy(e) {
+  if (e.state === 'house') { e.dir = null; return; }
+  if (e.state === 'eaten' && e.tx === 9 && e.ty === 7) { e.dir = 'down'; return; }
+  if (e.state === 'eaten' && e.tx === 9 && e.ty === 9) { e.state = 'normal'; e.exiting = true; e.dir = 'up'; return; }
+  if (e.exiting) { if (e.ty <= 7) e.exiting = false; else { e.dir = 'up'; return; } }
+  const opts = [];
+  for (const k in DIRS) {
+    if (e.dir && k === OPP[e.dir]) continue;
+    const [dx, dy] = DIRS[k];
+    if (enemyCan(e, e.tx + dx, e.ty + dy)) opts.push(k);
+  }
+  if (!opts.length) { e.dir = e.dir ? OPP[e.dir] : null; return; }
+  if (e.fr) { e.dir = opts[Math.random() * opts.length | 0]; return; }
+  const [gx, gy] = target(e);
+  let bestDir = opts[0], bd = Infinity;
+  for (const k of opts) {
+    const [dx, dy] = DIRS[k];
+    const d = (e.tx + dx - gx) ** 2 + (e.ty + dy - gy) ** 2;
+    if (d < bd) { bd = d; bestDir = k; }
+  }
+  e.dir = bestDir;
+}
+function frighten() {
+  sfx.orb();
+  frightT = Math.max(1.5, 7 - (level - 1) * .8); chain = 0;
+  for (const e of enemies) if (e.state === 'normal') {
+    if (!e.fr && !e.exiting && e.dir) flip(e, OPP[e.dir]);
+    e.fr = true;
+  }
+}
+function die() { lives--; hud(); state = 'dying'; timer = 1.6; sfx.die(); }
+
+// ---------- Demo autopilot (open the page with ?demo) ----------
+let demo = new URLSearchParams(location.search).has('demo');
+function aiSteer() {
+  const p = player, key = (x, y) => x + ',' + y;
+  const danger = new Set();
+  for (const e of enemies) {
+    if (e.state !== 'normal' || e.fr) continue;
+    const [ex, ey] = pos(e), rx = Math.round(ex), ry = Math.round(ey);
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++)
+      if (Math.abs(dx) + Math.abs(dy) <= 2) danger.add(key((rx + dx + COLS) % COLS, ry + dy));
+  }
+  const prey = new Set();
+  for (const e of enemies) if (e.fr && e.state === 'normal') { const [ex, ey] = pos(e); prey.add(key(Math.round(ex), Math.round(ey))); }
+  const start = key(p.tx, p.ty), seen = new Map([[start, null]]), q = [[p.tx, p.ty]];
+  while (q.length) {
+    const [x, y] = q.shift(), k = key(x, y), c = grid[y][x];
+    if (k !== start && (c === '.' || c === 'o' || prey.has(k))) {
+      let n = k;
+      while (seen.get(n).from !== start) n = seen.get(n).from;
+      p.next = seen.get(n).dir; return;
+    }
+    for (const d in DIRS) {
+      const nx = (x + DIRS[d][0] + COLS) % COLS, ny = y + DIRS[d][1], nk = key(nx, ny);
+      if (seen.has(nk) || !playerCan(nx, ny) || danger.has(nk)) continue;
+      seen.set(nk, { from: k, dir: d }); q.push([nx, ny]);
+    }
+  }
+  // Boxed in: step to whichever neighbour is farthest from the nearest Gloomer.
+  let bestD = -1;
+  for (const d in DIRS) {
+    const nx = p.tx + DIRS[d][0], ny = p.ty + DIRS[d][1];
+    if (!playerCan(nx, ny)) continue;
+    let m = Infinity;
+    for (const e of enemies) if (e.state === 'normal' && !e.fr) { const [ex, ey] = pos(e); m = Math.min(m, Math.hypot(ex - nx, ey - ny)); }
+    if (m > bestD) { bestD = m; p.next = d; }
+  }
+}
+
+// ---------- Update ----------
+function update(dt) {
+  t += dt;
+  for (const p of particles) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; }
+  particles = particles.filter(p => p.life > 0);
+  for (const p of popups) { p.t -= dt; p.y -= dt * .8; }
+  popups = popups.filter(p => p.t > 0);
+
+  if (state === 'ready') { timer -= dt; if (timer <= 0) state = 'play'; return; }
+  if (state === 'dying') {
+    timer -= dt;
+    if (timer <= 0) { if (lives > 0) { resetActors(); state = 'ready'; timer = 1.5; } else gameOver(); }
+    return;
+  }
+  if (state === 'clear') {
+    timer -= dt;
+    if (timer <= 0) { level++; newLevelGrid(); resetActors(); hud(); state = 'ready'; timer = 1.5; }
+    return;
+  }
+  if (state !== 'play') return;
+
+  elapsed += dt;
+  if (frightT > 0) {
+    frightT -= dt;
+    if (frightT <= 0) for (const e of enemies) e.fr = false;
+  } else {
+    modeT += dt;
+    if (modeT > (mode === 'scatter' ? 6 : 20)) {
+      modeT = 0; mode = mode === 'scatter' ? 'chase' : 'scatter';
+      for (const e of enemies) if (e.state === 'normal' && !e.exiting && e.dir) flip(e, OPP[e.dir]);
+    }
+  }
+
+  const lv = Math.min(level - 1, 8);
+  player.speed = 7.2 + lv * .25;
+  if (demo) aiSteer();
+  if (player.next && player.dir && player.next === OPP[player.dir]) flip(player, player.next);
+  step(player, dt, decidePlayer, arrivePlayer);
+  if (state !== 'play') return;
+  if (player.dir) {
+    player.face = player.dir;
+    const [px, py] = pos(player);
+    if (Math.random() < .6) particles.push({
+      x: px * T + T / 2 + (Math.random() - .5) * 6, y: py * T + T / 2 + (Math.random() - .5) * 6,
+      vx: (Math.random() - .5) * 12, vy: (Math.random() - .5) * 12 - 6, life: .7,
+    });
+  }
+
+  for (const e of enemies) if (e.state === 'house' && elapsed >= e.release) {
+    e.state = 'normal'; e.tx = 9; e.ty = 9; e.prog = 0; e.exiting = true; e.dir = 'up'; e.fr = false;
+  }
+  for (const e of enemies) {
+    if (e.state === 'house') continue;
+    let sp = 6.8 + lv * .3;
+    if (e.state === 'eaten') sp = 15;
+    else if (e.fr) sp = 4.2;
+    else if (e.ty === 9 && (e.tx < 4 || e.tx > 14)) sp = 4;
+    e.speed = sp;
+    step(e, dt, decideEnemy, () => {});
+  }
+
+  const [ppx, ppy] = pos(player);
+  for (const e of enemies) {
+    if (e.state !== 'normal') continue;
+    const [ex, ey] = pos(e);
+    if (Math.hypot(ex - ppx, ey - ppy) < .6) {
+      if (e.fr) {
+        e.fr = false; e.state = 'eaten'; e.exiting = false; chain++;
+        const pts = 100 * 2 ** chain; addScore(pts); sfx.eat();
+        popups.push({ x: ex, y: ey, txt: pts, t: 1 });
+      } else { die(); return; }
+    }
+  }
+}
+
+// ---------- Rendering ----------
+function drawMaze() {
+  mz.width = W * DPR; mz.height = H * DPR;
+  const m = mz.getContext('2d'); m.scale(DPR, DPR);
+  const g = m.createRadialGradient(W / 2, H / 2, 40, W / 2, H / 2, W);
+  g.addColorStop(0, '#170d30'); g.addColorStop(1, '#06030e');
+  m.fillStyle = g; m.fillRect(0, 0, W, H);
+  for (let i = 0; i < 90; i++) {
+    m.fillStyle = `rgba(255,255,255,${Math.random() * .35})`;
+    m.fillRect(Math.random() * W, Math.random() * H, 1, 1);
+  }
+  const isWall = (x, y) => x < 0 || y < 0 || x >= COLS || y >= ROWS || grid[y][x] === '#';
+  // hedge bodies
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+    const c = grid[y][x];
+    if (c === '#') {
+      m.fillStyle = '#10301f'; m.fillRect(x * T, y * T, T, T);
+      for (let i = 0; i < 4; i++) {
+        m.fillStyle = `rgba(${40 + Math.random() * 40},${110 + Math.random() * 60},70,.35)`;
+        m.beginPath(); m.arc(x * T + Math.random() * T, y * T + Math.random() * T, 2 + Math.random() * 3, 0, 7); m.fill();
+      }
+    } else if (c === 'G') {
+      m.fillStyle = 'rgba(120,70,200,.12)'; m.fillRect(x * T, y * T, T, T);
+    } else if (c === '-') {
+      m.fillStyle = '#ff8fd8'; m.shadowColor = '#ff8fd8'; m.shadowBlur = 10;
+      m.fillRect(x * T + 2, y * T + T / 2 - 2, T - 4, 4); m.shadowBlur = 0;
+    }
+  }
+  // glowing hedge rims
+  m.strokeStyle = '#49f59c'; m.lineWidth = 2; m.shadowColor = '#2bff88'; m.shadowBlur = 9; m.lineCap = 'round';
+  m.beginPath();
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+    if (grid[y][x] !== '#') continue;
+    const X = x * T, Y = y * T, i = 3;
+    if (!isWall(x, y - 1)) { m.moveTo(X, Y + i); m.lineTo(X + T, Y + i); }
+    if (!isWall(x, y + 1)) { m.moveTo(X, Y + T - i); m.lineTo(X + T, Y + T - i); }
+    if (!isWall(x - 1, y)) { m.moveTo(X + i, Y); m.lineTo(X + i, Y + T); }
+    if (!isWall(x + 1, y)) { m.moveTo(X + T - i, Y); m.lineTo(X + T - i, Y + T); }
+  }
+  m.stroke();
+}
+
+function drawSeeds() {
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+    const c = grid[y][x], cx = x * T + T / 2, cy = y * T + T / 2;
+    if (c === '.') {
+      const tw = .6 + .4 * Math.sin(t * 3 + x * 1.7 + y * 2.3);
+      ctx.fillStyle = `rgba(255,226,122,${.18 * tw})`; ctx.beginPath(); ctx.arc(cx, cy, 6, 0, 7); ctx.fill();
+      ctx.fillStyle = '#ffe9a0'; ctx.beginPath(); ctx.arc(cx, cy, 2.4, 0, 7); ctx.fill();
+    } else if (c === 'o') {
+      const p = 1 + .15 * Math.sin(t * 5);
+      const g = ctx.createRadialGradient(cx, cy, 1, cx, cy, 14 * p);
+      g.addColorStop(0, '#fff8d0'); g.addColorStop(.35, '#ffc93a'); g.addColorStop(1, 'rgba(255,150,40,0)');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, 14 * p, 0, 7); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,220,120,.7)'; ctx.lineWidth = 1.5; ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const a = i / 8 * Math.PI * 2 + t;
+        ctx.moveTo(cx + Math.cos(a) * 8, cy + Math.sin(a) * 8);
+        ctx.lineTo(cx + Math.cos(a) * 12 * p, cy + Math.sin(a) * 12 * p);
+      }
+      ctx.stroke();
+    }
+  }
+}
+
+function drawLumi(x, y, dir, scale = 1, spin = 0) {
+  const cx = x * T + T / 2, cy = y * T + T / 2;
+  const ang = { right: 0, down: Math.PI / 2, left: Math.PI, up: -Math.PI / 2 }[dir] ?? Math.PI;
+  ctx.save(); ctx.translate(cx, cy); ctx.scale(scale, scale);
+  const pulse = .8 + .2 * Math.sin(t * 6);
+  let g = ctx.createRadialGradient(0, 0, 2, 0, 0, 24);
+  g.addColorStop(0, `rgba(214,255,90,${.55 * pulse})`); g.addColorStop(1, 'rgba(214,255,90,0)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, 24, 0, 7); ctx.fill();
+  ctx.rotate(ang + spin);
+  const flap = Math.sin(t * 30) * .5 + .5;
+  ctx.fillStyle = 'rgba(225,238,255,.55)';
+  for (const s of [-1, 1]) { ctx.beginPath(); ctx.ellipse(0, s * 6, 7.5, 2.5 + 3.5 * flap, s * .45, 0, 7); ctx.fill(); }
+  g = ctx.createRadialGradient(-5, 0, 1, -5, 0, 8);
+  g.addColorStop(0, '#fbffd8'); g.addColorStop(.5, '#d8ff4a'); g.addColorStop(1, '#5bbf1a');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(-4, 0, 7, 5.5, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = '#2b2140'; ctx.beginPath(); ctx.arc(5, 0, 4.5, 0, 7); ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(7, -2, 1.3, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(7, 2, 1.3, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#3a2d58'; ctx.lineWidth = 1.2; ctx.beginPath();
+  ctx.moveTo(8, -2); ctx.quadraticCurveTo(12, -4, 13, -8);
+  ctx.moveTo(8, 2); ctx.quadraticCurveTo(12, 4, 13, 8); ctx.stroke();
+  ctx.fillStyle = '#d8ff7a';
+  ctx.beginPath(); ctx.arc(13, -8, 1.2, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(13, 8, 1.2, 0, 7); ctx.fill();
+  ctx.restore();
+}
+
+function drawGloomer(e) {
+  const [px, py] = pos(e);
+  const cx = px * T + T / 2;
+  let cy = py * T + T / 2;
+  if (e.state === 'house') cy += Math.sin(t * 4 + e.kind * 2) * 3;
+  const blink = e.fr && frightT < 2 && Math.floor(t * 8) % 2;
+  ctx.save(); ctx.translate(cx, cy);
+  if (e.state !== 'eaten') {
+    const body = e.fr ? (blink ? '#ffffff' : '#bcd8ff') : '#1b0f2e';
+    const rim = e.fr ? '#e8f4ff' : e.color;
+    ctx.shadowColor = rim; ctx.shadowBlur = 12;
+    ctx.beginPath();
+    const n = 14;
+    for (let i = 0; i < n; i++) {
+      const a = i / n * Math.PI * 2;
+      const r = i % 2 ? 9.5 : 12.5 + 2.2 * Math.sin(t * 8 + i * 1.3 + e.kind);
+      const x = Math.cos(a) * r, y = Math.sin(a) * r;
+      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = body; ctx.fill();
+    ctx.strokeStyle = rim; ctx.lineWidth = 1.8; ctx.stroke();
+  }
+  const [dx, dy] = e.dir ? DIRS[e.dir] : [0, 0];
+  if (e.fr) {
+    ctx.shadowBlur = 0; ctx.strokeStyle = '#3a2a6a'; ctx.lineWidth = 1.6; ctx.beginPath();
+    ctx.moveTo(-6, -3); ctx.lineTo(-3, -1); ctx.moveTo(6, -3); ctx.lineTo(3, -1);
+    ctx.moveTo(-5, 4); ctx.quadraticCurveTo(0, 1, 5, 4); ctx.stroke();
+  } else {
+    const ec = e.state === 'eaten' ? '#ffffff' : e.color;
+    ctx.fillStyle = ec; ctx.shadowColor = ec; ctx.shadowBlur = 8;
+    for (const s of [-1, 1]) { ctx.beginPath(); ctx.ellipse(s * 4.5 + dx * 1.5, -1.5 + dy * 1.5, 2.6, 3.3, s * .3, 0, 7); ctx.fill(); }
+    ctx.shadowBlur = 0; ctx.fillStyle = e.state === 'eaten' ? '#3a2a6a' : '#fff';
+    for (const s of [-1, 1]) { ctx.beginPath(); ctx.arc(s * 4.5 + dx * 2.8, -1.5 + dy * 2.8, 1.1, 0, 7); ctx.fill(); }
+  }
+  ctx.restore();
+}
+
+function banner(text, color = '#d8ff7a') {
+  ctx.save();
+  ctx.font = 'bold 20px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = color; ctx.shadowColor = color; ctx.shadowBlur = 14;
+  ctx.fillText(text, W / 2, 11 * T + T / 2);
+  ctx.restore();
+}
+
+function render() {
+  ctx.clearRect(0, 0, W, H);
+  ctx.drawImage(mz, 0, 0, W, H);
+  if (state === 'clear' && Math.floor(t * 6) % 2) { ctx.fillStyle = 'rgba(180,255,210,.10)'; ctx.fillRect(0, 0, W, H); }
+  drawSeeds();
+  for (const p of particles) {
+    ctx.fillStyle = `rgba(216,255,110,${p.life / .7 * .8})`;
+    ctx.beginPath(); ctx.arc(p.x, p.y, 1.6, 0, 7); ctx.fill();
+  }
+  if (state !== 'clear') for (const e of enemies) drawGloomer(e);
+  const [px, py] = pos(player);
+  if (state === 'dying') {
+    const k = Math.max(0, timer / 1.6);
+    drawLumi(px, py, player.face, k, (1 - k) * 12);
+  } else drawLumi(px, py, player.face);
+  ctx.font = 'bold 13px system-ui, sans-serif'; ctx.textAlign = 'center';
+  for (const p of popups) {
+    ctx.fillStyle = `rgba(255,240,180,${p.t})`;
+    ctx.fillText(p.txt, p.x * T + T / 2, p.y * T + T / 2);
+  }
+  if (state === 'ready') banner(level > 1 ? `LEVEL ${level} — GET SET!` : 'GET SET!');
+  if (state === 'paused') banner('PAUSED', '#ffe27a');
+  if (state === 'clear') banner('GARDEN LIT UP!', '#ffe27a');
+  if (demo) {
+    ctx.save(); ctx.font = 'bold 13px system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillStyle = `rgba(255,233,160,${.6 + .4 * Math.sin(t * 4)})`;
+    ctx.fillText('DEMO — press any key to play', W / 2, H - 8); ctx.restore();
+  }
+}
+
+// ---------- Input ----------
+const KEYMAP = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down',
+  a: 'left', d: 'right', w: 'up', s: 'down', A: 'left', D: 'right', W: 'up', S: 'down' };
+addEventListener('keydown', e => {
+  if (demo) { demo = false; e.preventDefault(); start(); return; }   // any key takes over from the demo
+  if (KEYMAP[e.key]) { e.preventDefault(); if (player) player.next = KEYMAP[e.key]; }
+  else if (e.key === 'Enter' || e.key === ' ') {
+    if (state === 'title' || state === 'over') { e.preventDefault(); start(); }
+  } else if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') {
+    if (state === 'play') state = 'paused'; else if (state === 'paused') state = 'play';
+  }
+});
+$('overlay').addEventListener('click', () => { if (state === 'title' || state === 'over') start(); });
+let touch = null;
+cv.addEventListener('touchstart', e => { const p = e.touches[0]; touch = [p.clientX, p.clientY]; }, { passive: true });
+cv.addEventListener('touchend', e => {
+  if (!touch || !player) return;
+  const p = e.changedTouches[0], dx = p.clientX - touch[0], dy = p.clientY - touch[1];
+  if (Math.max(Math.abs(dx), Math.abs(dy)) > 20)
+    player.next = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+  touch = null;
+});
+addEventListener('blur', () => { if (state === 'play') state = 'paused'; });
+
+// ---------- Loop ----------
+newLevelGrid(); resetActors(); hud();
+if (demo) start();
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  update(dt); render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
